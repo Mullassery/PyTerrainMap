@@ -603,6 +603,16 @@ impl PyTerrainMap {
     }
 }
 
+impl PyTerrainMap {
+    /// Crate-internal read snapshot of the in-memory observation store
+    /// (used by query functions outside this module, e.g. detect_changes).
+    pub(crate) fn observations_read(
+        &self,
+    ) -> parking_lot::RwLockReadGuard<'_, Vec<PyObservation>> {
+        self.observations.read()
+    }
+}
+
 // ============================================================================
 // TerrainAnalysis Wrapper (Phase 2)
 // ============================================================================

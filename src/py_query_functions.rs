@@ -10,7 +10,7 @@
 use crate::elevation::{sample_terrain, slope_to_risk_severity, OpenMeteoElevationProvider};
 use crate::py_api::{
     PyDataExplanation, PyMobilityAssessment, PyObservation, PyQueryResult, PyRisk,
-    PyTerrainAnalysis,
+    PyTerrainAnalysis, PyTerrainMap,
 };
 use pyo3::prelude::*;
 use std::collections::HashMap;
@@ -228,8 +228,14 @@ pub fn assess_mobility(
 ///
 /// # Returns
 /// Dict with change detection results
+///
+/// Relationship to `crate::change_detection`: that engine compares two
+/// point clouds (px space). Here, cell-level value deltas across the
+/// baseline/current sub-windows implement the same contract at the
+/// observation layer (Task 4.2).
 #[pyfunction]
 pub fn detect_changes(
+    terrain: &PyTerrainMap,
     north: f64,
     south: f64,
     east: f64,
@@ -238,26 +244,121 @@ pub fn detect_changes(
     time_end_seconds: i64,
     py: Python,
 ) -> PyResult<Py<PyAny>> {
-    let mut results = HashMap::new();
-    results.insert(
-        "region",
-        format!("({}, {}, {}, {})", north, south, east, west),
-    );
-    results.insert(
-        "time_range_seconds",
-        (time_end_seconds - time_start_seconds).to_string(),
-    );
-    results.insert("changes_detected", "0".to_string());
-    results.insert("max_change_magnitude", "0.0".to_string());
-    results.insert("change_rate_per_day", "0.0".to_string());
+    let obss = terrain.observations_read();
 
-    // Convert to Python dict
-    let py_dict = pyo3::types::PyDict::new(py);
-    for (k, v) in results {
-        py_dict.set_item(k, v)?;
+    // ~0.001 deg cells (~111 m at the equator): grid lat/lon into i64 keys.
+    let cell_key = |lat: f64, lon: f64| -> (i64, i64) {
+        ((lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64)
+    };
+
+    let mid = (time_start_seconds + time_end_seconds) / 2;
+    let mut baseline_cells: HashMap<(i64, i64), (f64, u64)> = HashMap::new();
+    let mut current_cells: HashMap<(i64, i64), (f64, u64)> = HashMap::new();
+    let mut baseline_count = 0u64;
+    let mut current_count = 0u64;
+
+    for obs in obss.iter() {
+        if obs.location_lat < south
+            || obs.location_lat > north
+            || obs.location_lon < west
+            || obs.location_lon > east
+        {
+            continue;
+        }
+        if obs.timestamp < time_start_seconds || obs.timestamp >= time_end_seconds {
+            continue;
+        }
+        let (sum, count) = matching_value_signature(&obs.value_json);
+        if count == 0 {
+            continue;
+        }
+        let mean = sum / count as f64;
+        let key = cell_key(obs.location_lat, obs.location_lon);
+        if obs.timestamp < mid {
+            let entry = baseline_cells.entry(key).or_insert((0.0, 0));
+            entry.0 += mean;
+            entry.1 += 1;
+            baseline_count += 1;
+        } else {
+            let entry = current_cells.entry(key).or_insert((0.0, 0));
+            entry.0 += mean;
+            entry.1 += 1;
+            current_count += 1;
+        }
     }
 
+    let mut changes_detected: u64 = 0;
+    let mut max_change_magnitude: f64 = 0.0;
+    for (key, (baseline_sum, baseline_n)) in baseline_cells.iter() {
+        if let Some((current_sum, current_n)) = current_cells.get(key) {
+            let baseline_mean = baseline_sum / *baseline_n as f64;
+            let current_mean = current_sum / *current_n as f64;
+            let delta = (current_mean - baseline_mean).abs();
+            // Significant if the means differ materially relative to their scale.
+            let significance = 0.05 * baseline_mean.abs().max(current_mean.abs()).max(1.0);
+            if delta > 1e-9_f64.max(significance) {
+                changes_detected += 1;
+                if delta > max_change_magnitude {
+                    max_change_magnitude = delta;
+                }
+            }
+        }
+    }
+
+    let time_range_seconds = time_end_seconds - time_start_seconds;
+    let change_rate_per_day = if time_range_seconds > 0 {
+        max_change_magnitude / (time_range_seconds as f64 / 86400.0)
+    } else {
+        0.0
+    };
+
+    let py_dict = pyo3::types::PyDict::new(py);
+    py_dict.set_item("region", format!("({}, {}, {}, {})", north, south, east, west))?;
+    py_dict.set_item("time_range_seconds", time_range_seconds)?;
+    py_dict.set_item("changes_detected", changes_detected)?;
+    py_dict.set_item("max_change_magnitude", max_change_magnitude)?;
+    py_dict.set_item("change_rate_per_day", change_rate_per_day)?;
+    py_dict.set_item("baseline_observations", baseline_count)?;
+    py_dict.set_item("current_observations", current_count)?;
+    py_dict.set_item(
+        "cells_matched",
+        baseline_cells.keys().filter(|k| current_cells.contains_key(k)).count(),
+    )?;
+
     Ok(py_dict.into())
+}
+
+/// Extract a numeric "value signature" (sum, count of numeric leaves) from a
+/// sensor value_json payload so heterogeneous sensor types can be compared as
+/// simple scalar statistics.
+fn matching_value_signature(value_json: &str) -> (f64, u64) {
+    let mut sum = 0.0_f64;
+    let mut count = 0_u64;
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(value_json) {
+        fn visit(v: &serde_json::Value, sum: &mut f64, count: &mut u64) {
+            match v {
+                serde_json::Value::Number(n) => {
+                    if let Some(f) = n.as_f64() {
+                        *sum += f;
+                        *count += 1;
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        visit(item, sum, count);
+                    }
+                }
+                serde_json::Value::Object(map) => {
+                    for item in map.values() {
+                        visit(item, sum, count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        visit(&value, &mut sum, &mut count);
+    }
+    (sum, count)
 }
 
 /// Fuse multiple observations with confidence weighting
