@@ -186,3 +186,145 @@ async fn test_https_real_tls_handshake_and_request_end_to_end() {
     let _ = shutdown_tx.send(());
     let _ = server.await;
 }
+
+/// Submit one observation and return the parsed response body as JSON.
+async fn submit_observation(
+    addr: std::net::SocketAddr,
+    body: serde_json::Value,
+) -> serde_json::Value {
+    let payload = body.to_string();
+    let request = format!(
+        "POST /observations HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let response = send_raw_http(&mut stream, &request).await;
+    assert!(response.starts_with("HTTP/1.1 201"), "response: {response}");
+    let body = response
+        .rsplit_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
+    serde_json::from_str(&body).unwrap()
+}
+
+#[tokio::test]
+async fn test_typed_observation_and_query_routes() {
+    // Task 4.3: GET /observations/:id, GET /observations/list,
+    // POST /query/temporal, POST /query/spatial-temporal.
+    let (listener, addr) = bind_ephemeral();
+    let state = Arc::new(ServerState::new());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let server = tokio::spawn(run_http_from_listener(listener, state.clone(), shutdown_rx));
+
+    let base = 1_700_000_000_000_000i64;
+    let assert_obs = |lat: f64, ts: i64, celsius: f64| {
+        serde_json::json!({
+            "robot_id": "bot-7",
+            "timestamp": ts,
+            "latitude": lat,
+            "longitude": -74.0060,
+            "elevation": 10.0,
+            "sensor_type": "thermal",
+            "sensor_value": {"celsius": celsius},
+            "confidence": 0.9,
+            "metadata": {}
+        })
+    };
+
+    let obs_a = submit_observation(addr, assert_obs(40.7128, base, 20.0)).await;
+    let obs_b = submit_observation(addr, assert_obs(40.7200, base + 100_000_000, 30.0)).await;
+    let id_a = obs_a["id"].as_str().unwrap().to_string();
+    let id_b = obs_b["id"].as_str().unwrap().to_string();
+
+    // --- GET /observations/:id ---
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let response = send_raw_http(
+        &mut stream,
+        &format!(
+            "GET /observations/{id_a} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 200"), "response: {response}");
+    assert!(response.contains("\"robot_id\":\"bot-7\""), "response: {response}");
+    assert!(response.contains(&format!("\"id\":\"{id_a}\"")), "response: {response}");
+
+    // --- GET /observations/:id (missing) ---
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let response = send_raw_http(
+        &mut stream,
+        "GET /observations/00000000-0000-0000-0000-000000000000 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 404"), "response: {response}");
+
+    // --- GET /observations/list ---
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let response = send_raw_http(
+        &mut stream,
+        "GET /observations/list?limit=2&offset=0 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 200"), "response: {response}");
+    assert!(response.contains(&format!("\"id\":\"{id_a}\"")), "response: {response}");
+    assert!(response.contains(&format!("\"id\":\"{id_b}\"")), "response: {response}");
+    // limited listing excludes anything beyond the first two entries
+    assert!(!response.contains("\"total_observations\""), "response: {response}");
+
+    // --- POST /query/temporal (microsecond window covering both) ---
+    let query_body = serde_json::json!({
+        "from_timestamp": base - 1_000_000,
+        "to_timestamp": base + 200_000_000,
+    })
+    .to_string();
+    let request = format!(
+        "POST /query/temporal HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        query_body.len(),
+        query_body
+    );
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let response = send_raw_http(&mut stream, &request).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "response: {response}");
+    assert!(response.contains("\"robot_id\":\"bot-7\""), "response: {response}");
+
+    // --- POST /query/temporal (empty window far in the future) ---
+    let query_body = serde_json::json!({
+        "from_timestamp": base + 9_000_000_000,
+        "to_timestamp": base + 10_000_000_000,
+    })
+    .to_string();
+    let request = format!(
+        "POST /query/temporal HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        query_body.len(),
+        query_body
+    );
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let response = send_raw_http(&mut stream, &request).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "response: {response}");
+    assert!(!response.contains("bot-7"), "empty window must not match: {response}");
+
+    // --- POST /query/spatial-temporal (small radius: only obs A matches) ---
+    let query_body = serde_json::json!({
+        "latitude": 40.7128,
+        "longitude": -74.0060,
+        "radius_m": 500.0,
+        "from_timestamp": base - 1_000_000,
+        "to_timestamp": base + 200_000_000,
+    })
+    .to_string();
+    let request = format!(
+        "POST /query/spatial-temporal HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        query_body.len(),
+        query_body
+    );
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let response = send_raw_http(&mut stream, &request).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "response: {response}");
+    assert!(response.contains("\"robot_id\":\"bot-7\""), "response: {response}");
+    let _ = id_b;
+    let _ = state;
+
+    let _ = shutdown_tx.send(());
+    let _ = server.await;
+}

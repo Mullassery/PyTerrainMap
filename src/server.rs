@@ -55,7 +55,8 @@ const API_TOKEN_ENV: &str = "PYTERRAINMAP_API_TOKEN";
 
 use crate::api::{
     ApiError, HealthResponse, QueryObservationResponse, SpatialQueryRequest,
-    SubmitObservationRequest, SubmitObservationResponse,
+    SpatialTemporalQueryRequest, SubmitObservationRequest, SubmitObservationResponse,
+    TemporalQueryRequest,
 };
 use crate::query::Query;
 use crate::spatial::SpatialIndex;
@@ -253,6 +254,8 @@ where
     let method = req.method().clone();
     let path = req.uri().path().to_string();
 
+    // Route matching: exact paths first, then parameterized prefixes (Task 4.3
+    // added the four typed observation/query routes).
     let result = match (&method, path.as_str()) {
         (&Method::GET, "/health") => Ok(json_response(
             StatusCode::OK,
@@ -269,6 +272,10 @@ where
         )),
         (&Method::POST, "/observations") => handle_submit(state, req).await,
         (&Method::POST, "/query/spatial") => handle_spatial_query(state, req).await,
+        (&Method::POST, "/query/temporal") => handle_temporal_query(state, req).await,
+        (&Method::POST, "/query/spatial-temporal") => {
+            handle_spatial_temporal_query(state, req).await
+        }
         (&Method::GET, "/stats") => Ok(json_response(
             StatusCode::OK,
             &serde_json::json!({
@@ -276,10 +283,159 @@ where
                 "by_sensor_type": state.store.count_by_sensor_type(),
             }),
         )),
+        (&Method::GET, p) if p == "/observations/list" || p.starts_with("/observations/list?") => {
+            handle_list_observations(state, p).await
+        }
+        (&Method::GET, p) if p.starts_with("/observations/") => {
+            handle_get_observation(state, &p["/observations/".len()..]).await
+        }
         _ => Err(ApiError::not_found()),
     };
 
     Ok(result.unwrap_or_else(error_response))
+}
+
+/// GET /observations/:id -- fetch a single stored observation by UUID.
+async fn handle_get_observation(
+    state: Arc<ServerState>,
+    id: &str,
+) -> Result<Response<ResBody>, ApiError> {
+    let total = state.store.len();
+    for index in 0..total {
+        let obs = state
+            .store
+            .get(index)
+            .map_err(|e| ApiError::internal_error(&e.to_string()))?;
+        if obs.id.to_string() == id {
+            return Ok(json_response(
+                StatusCode::OK,
+                &obs_to_response(&obs, None),
+            ));
+        }
+    }
+    Err(ApiError::not_found())
+}
+
+/// GET /observations/list[?robot_id=&limit=&offset=]
+async fn handle_list_observations(
+    state: Arc<ServerState>,
+    path: &str,
+) -> Result<Response<ResBody>, ApiError> {
+    let mut robot_filter: Option<&str> = None;
+    let mut limit: usize = 100;
+    let mut offset: usize = 0;
+
+    if let Some((_, qs)) = path.split_once('?') {
+        for pair in qs.split('&') {
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
+            match key {
+                "robot_id" => robot_filter = Some(value),
+                "limit" => {
+                    limit = value
+                        .parse::<usize>()
+                        .map_err(|_| ApiError::invalid_request("limit must be a usize"))?
+                        .min(10_000);
+                }
+                "offset" => {
+                    offset = value
+                        .parse::<usize>()
+                        .map_err(|_| ApiError::invalid_request("offset must be a usize"))?;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let indices: Vec<usize> = match robot_filter {
+        Some(robot) => state.store.observations_by_robot(robot),
+        None => (0..state.store.len()).collect(),
+    };
+
+    let response: Vec<QueryObservationResponse> = indices
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .filter_map(|&idx| state.store.get(idx).ok())
+        .map(|obs| obs_to_response(&obs, None))
+        .collect();
+
+    Ok(json_response(StatusCode::OK, &response))
+}
+
+/// POST /query/temporal -- observations in a microsecond time window
+/// (`TemporalQueryRequest.from_timestamp/to_timestamp`).
+async fn handle_temporal_query<B>(
+    state: Arc<ServerState>,
+    req: Request<B>,
+) -> Result<Response<ResBody>, ApiError>
+where
+    B: hyper::body::Body,
+    B::Error: std::fmt::Display + Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let q: TemporalQueryRequest = read_body_json(req).await?;
+
+    let spatial_snapshot = state.spatial.read().clone();
+    let temporal_snapshot = state.temporal.read().clone();
+    let now_us = chrono::Utc::now().timestamp_micros();
+
+    let query = Query::new(
+        spatial_snapshot,
+        temporal_snapshot,
+        state.store.clone(),
+        now_us,
+    );
+    let results = query
+        .time_range(q.from_timestamp, q.to_timestamp)
+        .map_err(|e| ApiError::internal_error(&e.to_string()))?;
+
+    let response: Vec<QueryObservationResponse> = results
+        .into_iter()
+        .map(|r| obs_to_response(&r.observation, Some(r.decayed_confidence)))
+        .collect();
+
+    Ok(json_response(StatusCode::OK, &response))
+}
+
+/// POST /query/spatial-temporal -- observations inside both a spatial radius
+/// and a microsecond time window (`SpatialTemporalQueryRequest`).
+async fn handle_spatial_temporal_query<B>(
+    state: Arc<ServerState>,
+    req: Request<B>,
+) -> Result<Response<ResBody>, ApiError>
+where
+    B: hyper::body::Body,
+    B::Error: std::fmt::Display + Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let q: SpatialTemporalQueryRequest = read_body_json(req).await?;
+
+    let spatial_snapshot = state.spatial.read().clone();
+    let temporal_snapshot = state.temporal.read().clone();
+    let now_us = chrono::Utc::now().timestamp_micros();
+
+    let query = Query::new(
+        spatial_snapshot,
+        temporal_snapshot,
+        state.store.clone(),
+        now_us,
+    );
+    let results = query
+        .spatial_temporal(
+            q.latitude,
+            q.longitude,
+            q.radius_m,
+            q.from_timestamp,
+            q.to_timestamp,
+        )
+        .map_err(|e| ApiError::internal_error(&e.to_string()))?;
+
+    let response: Vec<QueryObservationResponse> = results
+        .into_iter()
+        .map(|r| obs_to_response(&r.observation, Some(r.decayed_confidence)))
+        .collect();
+
+    Ok(json_response(StatusCode::OK, &response))
 }
 
 async fn handle_submit<B>(
@@ -335,6 +491,24 @@ where
     ))
 }
 
+/// Shared core-Observation -> API response mapping (Task 4.3 refactor).
+fn obs_to_response(
+    obs: &crate::types::Observation,
+    decayed_confidence: Option<f32>,
+) -> QueryObservationResponse {
+    QueryObservationResponse {
+        id: obs.id.to_string(),
+        robot_id: obs.robot_id.clone(),
+        timestamp: obs.timestamp,
+        latitude: obs.location.lat,
+        longitude: obs.location.lon,
+        elevation: obs.elevation_asl,
+        sensor_type: obs.sensor_type.to_string(),
+        confidence: obs.confidence,
+        decayed_confidence,
+    }
+}
+
 async fn handle_spatial_query<B>(
     state: Arc<ServerState>,
     req: Request<B>,
@@ -365,20 +539,7 @@ where
 
     let response: Vec<QueryObservationResponse> = results
         .into_iter()
-        .map(|r| {
-            let obs = &r.observation;
-            QueryObservationResponse {
-                id: obs.id.to_string(),
-                robot_id: obs.robot_id.clone(),
-                timestamp: obs.timestamp,
-                latitude: obs.location.lat,
-                longitude: obs.location.lon,
-                elevation: obs.elevation_asl,
-                sensor_type: obs.sensor_type.to_string(),
-                confidence: obs.confidence,
-                decayed_confidence: Some(r.decayed_confidence),
-            }
-        })
+        .map(|r| obs_to_response(&r.observation, Some(r.decayed_confidence)))
         .collect();
 
     Ok(json_response(StatusCode::OK, &response))
