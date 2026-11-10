@@ -1,8 +1,98 @@
 """Base class for sensor adapters."""
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from typing import List, Optional
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+
+@dataclass
+class TemporalProvenance:
+    """Python mirror of the Rust-core `TemporalMetadata` (src/types.rs).
+
+    Time is a first-class coordinate with clock provenance; these flat
+    string keys land inside `StorageObservation.metadata` so Postgres
+    `metadata` / `trust_score` columns can record them verbatim
+    (Task 4.1 provenance contract: `origin`, `schema_version`,
+    `temporal_*`).
+
+    All timestamps are microseconds since epoch.
+    """
+
+    event_time_us: int
+    capture_time_us: Optional[int] = None
+    ingestion_time_us: Optional[int] = None
+    clock_source: str = "ros_header"
+    origin: str = "real_world"  # "simulation" | "real_world"
+    schema_version: str = "observation-v1"
+    precision_us: int = 1000
+    sync_confidence: float = 0.95
+    temporal_confidence: float = 0.95
+    is_late_arrival: bool = False
+    jitter_us: int = 0
+
+    def to_metadata(self) -> Dict[str, str]:
+        capture = self.capture_time_us if self.capture_time_us is not None else self.event_time_us
+        ingestion = (
+            self.ingestion_time_us if self.ingestion_time_us is not None else self.event_time_us
+        )
+        md = {
+            "origin": self.origin,
+            "schema_version": self.schema_version,
+            "temporal_event_time_us": str(self.event_time_us),
+            "temporal_capture_time_us": str(capture),
+            "temporal_ingestion_time_us": str(ingestion),
+            "temporal_clock_source": str(self.clock_source),
+            "temporal_precision_us": str(self.precision_us),
+            "temporal_sync_confidence": f"{self.sync_confidence:g}",
+            "temporal_temporal_confidence": f"{self.temporal_confidence:g}",
+            "temporal_is_late_arrival": "true" if self.is_late_arrival else "false",
+            "temporal_jitter_us": str(self.jitter_us),
+        }
+        if self.schema_version:
+            md["schema_version"] = self.schema_version
+        return md
+
+
+def add_provenance(obs, provenance: TemporalProvenance) -> None:
+    """Stamp provenance keys + derived trust_score onto an observation.
+
+    Works on both the ROS-bridge mirror dataclass and the storage-layer
+    `pyterrain_map.storage.base.StorageObservation`: anything with a
+    `.metadata` dict and a `.confidence` float. Sets:
+
+        origin, schema_version, temporal_* keys
+        trust_score = confidence * provenance.temporal_confidence
+
+    If the target has no `trust_score` attribute, only metadata keys are
+    written.
+    """
+    obs.metadata.update(provenance.to_metadata())
+    trust = obs.confidence * provenance.temporal_confidence
+    if hasattr(obs, "trust_score"):
+        obs.trust_score = round(trust, 6)
+
+
+def real_world_provenance(event_time_us: int) -> TemporalProvenance:
+    """Provenance for genuine ROS/robot traffic (origin=real_world)."""
+    return TemporalProvenance(event_time_us=event_time_us, clock_source="ros_header",
+                              origin="real_world")
+
+
+def simulation_provenance(
+    event_time_us: int,
+    *,
+    sync_confidence: float = 0.95,
+    temporal_confidence: float = 0.95,
+    clock_source: str = "sim_wall_clock",
+) -> TemporalProvenance:
+    """Provenance for simulator-sourced stamps (origin=simulation)."""
+    return TemporalProvenance(
+        event_time_us=event_time_us,
+        clock_source=clock_source,
+        origin="simulation",
+        sync_confidence=sync_confidence,
+        temporal_confidence=temporal_confidence,
+    )
 
 
 @dataclass
@@ -22,6 +112,8 @@ class StorageObservation:
     sensor_type: str
     value_json: str  # JSON serialized sensor value
     confidence: float  # 0.0-1.0
+    metadata: Dict[str, str] = field(default_factory=dict)
+    trust_score: Optional[float] = None
 
     def to_dict(self):
         return {
@@ -33,7 +125,26 @@ class StorageObservation:
             "sensor_type": self.sensor_type,
             "value_json": self.value_json,
             "confidence": self.confidence,
+            "metadata": dict(self.metadata),
+            "trust_score": self.trust_score,
         }
+
+
+def storage_from_dict(data: Dict):
+    """Rebuild a `StorageObservation` from `to_dict()` output.
+
+    Tolerant of legacy dicts without metadata/trust_score and of extra
+    keys the caller's schema carries but the record does not.
+    """
+    from pyterrain_map.storage.base import StorageObservation as StoredObs
+
+    try:
+        return StoredObs(**data)
+    except TypeError:
+        pass
+    known = set(StorageObservation.__dataclass_fields__)
+    filtered = {k: v for k, v in data.items() if k in known}
+    return StorageObservation(**filtered)
 
 
 class SensorAdapter(ABC):

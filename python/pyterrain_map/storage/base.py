@@ -6,7 +6,7 @@ Storage is append-only, immutable observations stored as NDJSON (newline-delimit
 
 import json
 from abc import ABC, abstractmethod
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -23,6 +23,13 @@ class StorageObservation:
     sensor_type: str  # "lidar", "thermal", "rgb", etc.
     value_json: str  # JSON payload
     confidence: float  # 0.0-1.0
+    # Provenance (Task 4.1 contract): flat string-keyed map with reserved
+    # keys origin / schema_version / temporal_* -- additive, default empty
+    # so legacy records without metadata keep loading.
+    metadata: Dict[str, str] = field(default_factory=dict)
+    # Effective trust (device confidence x temporal confidence); None when
+    # no temporal provenance is attached.
+    trust_score: Optional[float] = None
 
     def to_json(self) -> str:
         """Serialize to JSON."""

@@ -120,6 +120,24 @@ impl PostgresBackend {
                 message: format!("idx_timestamp creation failed: {}", e),
             })?;
 
+        // Provenance columns (Task 4.1): additive migration for pre-existing
+        // deployments. `metadata` carries the flat provenance map (origin,
+        // schema_version, temporal_*); `trust_score` already exists in fresh
+        // schemas but pre-existing tables may lack it.
+        for ddl in [
+            "ALTER TABLE pyterrain_observations ADD COLUMN IF NOT EXISTS metadata JSONB",
+            "ALTER TABLE pyterrain_observations ADD COLUMN IF NOT EXISTS trust_score FLOAT",
+        ] {
+            sqlx::query(ddl)
+                .execute(pool)
+                .await
+                .map_err(|e| BackendError {
+                    backend: "postgres".to_string(),
+                    operation: "initialize".to_string(),
+                    message: format!("provenance column migration failed: {}", e),
+                })?;
+        }
+
         // PostGIS-dependent: real, but genuinely optional. A stock Postgres
         // install without PostGIS enabled must still work (with the
         // lat/lon btree index above covering spatial queries, just without
@@ -196,8 +214,8 @@ impl StorageBackend for PostgresBackend {
         sqlx::query(
             r#"
             INSERT INTO pyterrain_observations
-            (id, robot_id, timestamp_us, latitude, longitude, sensor_type, value_json, confidence)
-            VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+            (id, robot_id, timestamp_us, latitude, longitude, sensor_type, value_json, confidence, metadata, trust_score)
+            VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10)
             "#,
         )
         .bind(id)
@@ -208,6 +226,8 @@ impl StorageBackend for PostgresBackend {
         .bind(&observation.sensor_type)
         .bind(&observation.value_json)
         .bind(observation.confidence)
+        .bind(&observation.metadata_json)
+        .bind(observation.trust_score)
         .execute(&self.pool)
         .await
         .map_err(|e| BackendError {
@@ -241,7 +261,7 @@ impl StorageBackend for PostgresBackend {
     ) -> BackendResult<Vec<StorageObservation>> {
         let rows = sqlx::query(
             r#"
-            SELECT id, robot_id, timestamp_us, latitude, longitude, sensor_type, value_json::text AS value_json, confidence
+            SELECT id, robot_id, timestamp_us, latitude, longitude, sensor_type, value_json::text AS value_json, confidence, metadata::text AS metadata, trust_score
             FROM pyterrain_observations
             WHERE latitude >= $1 AND latitude <= $2
               AND longitude >= $3 AND longitude <= $4
@@ -277,6 +297,14 @@ impl StorageBackend for PostgresBackend {
                     sensor_type: row.get::<String, _>("sensor_type"),
                     value_json: row.get::<String, _>("value_json"),
                     confidence: row.get::<f64, _>("confidence") as f32,
+                    metadata_json: row.try_get::<Option<String>, _>("metadata")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| "{}".to_string()),
+                    trust_score: row.try_get::<Option<f64>, _>("trust_score")
+                        .ok()
+                        .flatten()
+                        .map(|t| t as f32),
                 }
             })
             .collect();
@@ -290,7 +318,7 @@ impl StorageBackend for PostgresBackend {
     ) -> BackendResult<Option<StorageObservation>> {
         let row = sqlx::query(
             r#"
-            SELECT id, robot_id, timestamp_us, latitude, longitude, sensor_type, value_json::text AS value_json, confidence
+            SELECT id, robot_id, timestamp_us, latitude, longitude, sensor_type, value_json::text AS value_json, confidence, metadata::text AS metadata, trust_score
             FROM pyterrain_observations
             WHERE id = $1
             "#,
@@ -314,6 +342,14 @@ impl StorageBackend for PostgresBackend {
                 sensor_type: r.get::<String, _>("sensor_type"),
                 value_json: r.get::<String, _>("value_json"),
                 confidence: r.get::<f64, _>("confidence") as f32,
+                metadata_json: r.try_get::<Option<String>, _>("metadata")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "{}".to_string()),
+                trust_score: r.try_get::<Option<f64>, _>("trust_score")
+                    .ok()
+                    .flatten()
+                    .map(|t| t as f32),
             }
         }))
     }

@@ -127,11 +127,17 @@ pub struct PyObservation {
     pub sensor_type: String,
     pub value_json: String,  // JSON-encoded sensor value
     pub confidence: f32,
+    /// Provenance metadata (Task 4.1): flat string map with reserved keys
+    /// `origin` ("simulation"|"real_world"), `schema_version`
+    /// ("observation-v1") and `temporal_*` keys mirroring the Rust-core
+    /// `TemporalMetadata`. Persisted to the `metadata` Postgres column.
+    pub metadata: std::collections::HashMap<String, String>,
 }
 
 #[pymethods]
 impl PyObservation {
     #[new]
+    #[pyo3(signature = (robot_id, timestamp, lat, lon, sensor_type, value_json, confidence, metadata = None))]
     pub fn new(
         robot_id: String,
         timestamp: i64,
@@ -140,6 +146,7 @@ impl PyObservation {
         sensor_type: String,
         value_json: String,
         confidence: f32,
+        metadata: Option<std::collections::HashMap<String, String>>,
     ) -> Self {
         PyObservation {
             robot_id,
@@ -149,7 +156,18 @@ impl PyObservation {
             sensor_type,
             value_json,
             confidence,
+            metadata: metadata.unwrap_or_default(),
         }
+    }
+
+    /// Stamp provenance metadata keys (additive merge).
+    pub fn set_metadata(&mut self, metadata: std::collections::HashMap<String, String>) {
+        self.metadata.extend(metadata);
+    }
+
+    /// Full provenance map (read-only copy).
+    pub fn get_metadata(&self) -> std::collections::HashMap<String, String> {
+        self.metadata.clone()
     }
 
     pub fn __repr__(&self) -> String {
@@ -382,6 +400,10 @@ impl PyTerrainMap {
         let restored_count = stored.len();
         let mut obss = self.observations.write();
         for row in stored {
+            let metadata = serde_json::from_str::<std::collections::HashMap<String, String>>(
+                &row.metadata_json,
+            )
+            .unwrap_or_default();
             obss.push(PyObservation {
                 robot_id: row.robot_id,
                 timestamp: row.timestamp,
@@ -390,6 +412,7 @@ impl PyTerrainMap {
                 sensor_type: row.sensor_type,
                 value_json: row.value_json,
                 confidence: row.confidence,
+                metadata,
             });
         }
         Ok(restored_count)
@@ -544,15 +567,31 @@ impl PyTerrainMap {
         };
         let rows: Vec<crate::storage::backends::StorageObservation> = observations
             .iter()
-            .map(|o| crate::storage::backends::StorageObservation {
-                id: format!("{}-{}", o.robot_id, o.timestamp),
-                robot_id: o.robot_id.clone(),
-                timestamp: o.timestamp,
-                location_lat: o.location_lat,
-                location_lon: o.location_lon,
-                sensor_type: o.sensor_type.clone(),
-                value_json: o.value_json.clone(),
-                confidence: o.confidence,
+            .map(|o| {
+                // trust_score: effective trust = device confidence x temporal
+                // confidence (provenance contract, Task 4.1). When no
+                // temporal_sync_confidence key is present, trust == confidence.
+                let temporal = o
+                    .metadata
+                    .get("temporal_temporal_confidence")
+                    .and_then(|v| v.parse::<f32>().ok());
+                let trust_score = match temporal {
+                    Some(t) => Some((o.confidence * t).clamp(0.0, 1.0)),
+                    None => Some(o.confidence),
+                };
+                crate::storage::backends::StorageObservation {
+                    id: format!("{}-{}", o.robot_id, o.timestamp),
+                    robot_id: o.robot_id.clone(),
+                    timestamp: o.timestamp,
+                    location_lat: o.location_lat,
+                    location_lon: o.location_lon,
+                    sensor_type: o.sensor_type.clone(),
+                    value_json: o.value_json.clone(),
+                    confidence: o.confidence,
+                    metadata_json: serde_json::to_string(&o.metadata)
+                        .unwrap_or_else(|_| "{}".to_string()),
+                    trust_score,
+                }
             })
             .collect();
         runtime.block_on(backend.insert_batch(rows)).map_err(|e| {

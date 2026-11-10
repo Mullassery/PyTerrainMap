@@ -19,7 +19,52 @@ use crate::storage::backends::{
 use crate::types::{ClockSource, Error, GeoPoint, Observation, Result, SensorType, SensorValue};
 
 /// Convert a core [`Observation`] into the storage-backend-agnostic DTO.
+///
+/// Full provenance is carried across (Task 4.1): the core Observation's
+/// `metadata` map plus its `temporal: TemporalMetadata` fields are
+/// flattened into `metadata_json` under reserved keys (`origin`,
+/// `schema_version`, `temporal_*`), and `trust_score` is derived as
+/// `confidence x temporal_confidence`.
 pub fn observation_to_storage(obs: &Observation) -> StorageObservation {
+    let mut metadata: std::collections::HashMap<String, String> = obs
+        .metadata
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    metadata
+        .entry("schema_version".to_string())
+        .or_insert_with(|| "observation-v1".to_string());
+    metadata.insert(
+        "temporal_event_time_us".to_string(),
+        obs.temporal.event_time_us.to_string(),
+    );
+    metadata.insert(
+        "temporal_capture_time_us".to_string(),
+        obs.temporal.capture_time_us.to_string(),
+    );
+    metadata.insert(
+        "temporal_ingestion_time_us".to_string(),
+        obs.temporal.ingestion_time_us.to_string(),
+    );
+    metadata.insert(
+        "temporal_clock_source".to_string(),
+        format!("{:?}", obs.temporal.clock_source),
+    );
+    metadata.insert(
+        "temporal_sync_confidence".to_string(),
+        format!("{}", obs.temporal.sync_confidence),
+    );
+    metadata.insert(
+        "temporal_temporal_confidence".to_string(),
+        format!("{}", obs.temporal.temporal_confidence),
+    );
+    metadata.insert(
+        "temporal_is_late_arrival".to_string(),
+        obs.temporal.is_late_arrival.to_string(),
+    );
+    let trust_score = Some(
+        (obs.confidence * obs.temporal.temporal_confidence).clamp(0.0, 1.0),
+    );
     StorageObservation {
         id: obs.id.to_string(),
         robot_id: obs.robot_id.clone(),
@@ -29,6 +74,8 @@ pub fn observation_to_storage(obs: &Observation) -> StorageObservation {
         sensor_type: obs.sensor_type.to_string(),
         value_json: serde_json::to_string(&obs.value).unwrap_or_else(|_| "null".to_string()),
         confidence: obs.confidence,
+        metadata_json: serde_json::to_string(&metadata).unwrap_or_else(|_| "{}".to_string()),
+        trust_score,
     }
 }
 
@@ -203,6 +250,48 @@ mod tests {
             ) => assert_eq!(a, b),
             _ => panic!("sensor value type changed across round trip"),
         }
+    }
+
+    #[test]
+    fn storage_dto_carries_full_provenance() {
+        // Task 4.1: metadata_json carries the provenance contract keys and
+        // trust_score is confidence x temporal_confidence.
+        let original = sample_observation();
+        let storage = observation_to_storage(&original);
+
+        let metadata: std::collections::HashMap<String, String> =
+            serde_json::from_str(&storage.metadata_json).unwrap();
+        assert_eq!(metadata.get("schema_version").unwrap(), "observation-v1");
+        assert_eq!(
+            metadata.get("temporal_event_time_us").unwrap(),
+            &original.temporal.event_time_us.to_string()
+        );
+        assert_eq!(
+            metadata.get("temporal_clock_source").unwrap(),
+            "UTC"
+        );
+        assert!(metadata.contains_key("temporal_sync_confidence"));
+        assert!(metadata.contains_key("temporal_temporal_confidence"));
+        assert!(metadata.contains_key("temporal_is_late_arrival"));
+
+        let trust = storage.trust_score.expect("trust_score written");
+        assert!((trust - original.confidence * original.temporal.temporal_confidence).abs() < 1e-4);
+    }
+
+    #[test]
+    fn storage_dto_carries_custom_metadata_keys() {
+        let mut original = sample_observation();
+        original
+            .metadata
+            .insert("origin".to_string(), "simulation".to_string());
+        original
+            .metadata
+            .insert("battery".to_string(), "low".to_string());
+        let storage = observation_to_storage(&original);
+        let metadata: std::collections::HashMap<String, String> =
+            serde_json::from_str(&storage.metadata_json).unwrap();
+        assert_eq!(metadata.get("origin").unwrap(), "simulation");
+        assert_eq!(metadata.get("battery").unwrap(), "low");
     }
 
     #[test]

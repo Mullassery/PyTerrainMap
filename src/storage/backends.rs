@@ -52,6 +52,31 @@ pub struct StorageObservation {
     pub sensor_type: String,
     pub value_json: String,
     pub confidence: f32,
+    /// Provenance metadata as a flat JSON map (Task 4.1): origin,
+    /// schema_version, temporal_* keys. "{}" when absent, so Deserialize
+    /// on legacy wire formats without the field still works.
+    #[serde(default)]
+    pub metadata_json: String,
+    /// Effective trust (device confidence x temporal confidence). None =
+    /// not computed (legacy rows).
+    pub trust_score: Option<f32>,
+}
+
+impl Default for StorageObservation {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            robot_id: String::new(),
+            timestamp: 0,
+            location_lat: 0.0,
+            location_lon: 0.0,
+            sensor_type: String::new(),
+            value_json: "{}".to_string(),
+            confidence: 1.0,
+            metadata_json: "{}".to_string(),
+            trust_score: None,
+        }
+    }
 }
 
 // ============================================================================
