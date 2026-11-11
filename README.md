@@ -14,7 +14,7 @@ PyTerrainMap is an append-only observation store for multi-robot terrain data (`
 ## Features
 
 - **Append-only, H3-indexed store** — observations keyed by `(H3Cell, ElevationBucket)` with exponential/linear confidence decay.
-- **Real HTTP/HTTPS API server** — `pyterrain_map.start_server(host, port, tls=...)`; tested end-to-end in Rust and Python (including a TLS handshake). Endpoints include `GET /health`, `GET /stats`, `POST /observations`, `POST /query/spatial`.
+- **Real HTTP/HTTPS API server** — `pyterrain_map.start_server(host, port, tls=...)`; tested end-to-end in Rust and Python (including a TLS handshake). Endpoints include `GET /health`, `GET /stats`, `POST /observations`, `POST /query/spatial`, plus the four typed routes `GET /observations/:id`, `GET /observations/list`, `POST /query/temporal`, `POST /query/spatial-temporal` (ECOSYSTEM Phase 4).
 - **Terrain intelligence** — `analyze_terrain()` queries real elevation (Open-Meteo / Copernicus DEM GLO-90) at the center and four cardinal points and derives a real measured slope; `assess_mobility()` scales difficulty, speed, and traversability per robot type (drone / wheeled / quadruped / humanoid).
 - **Traversability knowledge graph** — implemented and tested.
 - **3D reconstruction and elevation lookup** — SLAM keyframe/loop-closure tracking, real multi-view photogrammetry geometry, Cesium 3D Tiles export, and local SRTM tile lookup are reachable from Python through the allowlisted `run_op()` / `ops()` JSON bridge (see [Advanced operations](docs/ADVANCED_OPS.md)).
@@ -130,6 +130,31 @@ PostgreSQL persistence from Python:
 ```python
 terrain = TerrainMap.with_postgres("postgres://user:pass@localhost/terrain", pool_size=5)
 terrain.restore_from_backend()
+```
+
+## Observation provenance + change detection (ECOSYSTEM Phase 4)
+
+Every observation can carry full provenance in its metadata map
+(`origin` = `simulation`|`real_world`, `schema_version` = `observation-v1`,
+`temporal_*` keys mirroring the Rust-core `TemporalMetadata`). The Python
+ROS bridge stamps it automatically (`pyterrain_map.ros.adapters.base`:
+`real_world_provenance` / `simulation_provenance` / `add_provenance`), and
+Postgres rows gain a `metadata JSONB` column plus a derived
+`trust_score` (device confidence x temporal confidence):
+
+```python
+from pyterrain_map.ros.adapters.base import add_provenance, simulation_provenance
+
+add_provenance(obs, simulation_provenance(event_time_us))  # stamps origin/schema_version/temporal_*
+```
+
+`detect_changes()` now runs against a live `TerrainMap` instead of the
+old stub-zero behavior: region+time filtered observations are split into
+baseline/current sub-windows and compared per ~111 m grid cell.
+
+```python
+result = detect_changes(terrain, north, south, east, west, t_start, t_end)
+result["changes_detected"], result["max_change_magnitude"], result["change_rate_per_day"]
 ```
 
 ## Documentation
