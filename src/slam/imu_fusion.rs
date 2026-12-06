@@ -232,8 +232,8 @@ impl IMUFusion {
         self.state[5] = 0.9 * self.state[5] + 0.1 * delta_vel.2;
 
         // Update covariance (reduction due to measurement)
-        for i in 0..6 {
-            self.covariance[i] *= 1.0 - kalman_gain;
+        for c in &mut self.covariance {
+            *c *= 1.0 - kalman_gain;
         }
     }
 
