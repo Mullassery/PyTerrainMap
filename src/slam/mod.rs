@@ -167,8 +167,8 @@ impl SLAMPose {
 
     /// Update uncertainty (covariance grows as we move without loop closure)
     pub fn grow_uncertainty(&mut self, scale: f32) {
-        for i in 0..6 {
-            self.covariance[i] *= scale;
+        for c in &mut self.covariance {
+            *c *= scale;
         }
     }
 }
