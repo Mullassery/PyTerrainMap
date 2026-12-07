@@ -136,6 +136,7 @@ pub struct PyObservation {
 
 #[pymethods]
 impl PyObservation {
+    #[allow(clippy::too_many_arguments)]
     #[new]
     #[pyo3(signature = (robot_id, timestamp, lat, lon, sensor_type, value_json, confidence, metadata = None))]
     pub fn new(

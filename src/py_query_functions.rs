@@ -233,6 +233,7 @@ pub fn assess_mobility(
 /// point clouds (px space). Here, cell-level value deltas across the
 /// baseline/current sub-windows implement the same contract at the
 /// observation layer (Task 4.2).
+#[allow(clippy::too_many_arguments)]
 #[pyfunction]
 pub fn detect_changes(
     terrain: &PyTerrainMap,
