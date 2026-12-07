@@ -10,7 +10,12 @@ What this does (tested against the real ``syncfleet`` binary):
 - serialises an ``Observation`` into a stable JSON payload;
 - derives a deterministic entity id (retries are idempotent);
 - registers the dataset/table allowlist if it does not exist;
-- records one ``insert`` operation per observation via ``syncfleet dataset apply``.
+- records one ``insert`` operation per observation via ``syncfleet dataset apply``;
+- carries the observation's provenance across: ``data_origin``
+  (simulation | real_world), the provenance-v1 block when one was attached
+  (``add_provenance_v1``), and the remaining metadata keys. Provenance is
+  part of the entity id, so a simulated and a real observation of the same
+  place and time never collapse into one entity.
 
 What this does **not** do:
 
@@ -75,10 +80,46 @@ def _sensor_value(obs: Any) -> Any:
     return raw
 
 
+def _metadata(obs: Any) -> dict[str, Any]:
+    """Observation metadata from dicts, dataclasses or the Rust ``Observation``."""
+    raw = _get(obs, "metadata", default=None)
+    if raw is None and hasattr(obs, "get_metadata"):
+        raw = obs.get_metadata()
+    if callable(raw):
+        raw = raw()
+    return dict(raw or {})
+
+
+def _provenance_fields(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Split metadata into contract fields (data_origin, provenance) + the rest."""
+    md = dict(metadata)
+    out: dict[str, Any] = {}
+    prov = md.pop("provenance", None)
+    if isinstance(prov, str):
+        try:
+            prov = json.loads(prov)
+        except ValueError:
+            pass
+    if prov:
+        out["provenance"] = prov
+    origin = md.pop("origin", None) or md.pop("data_origin", None)
+    if origin is None and isinstance(prov, dict):
+        origin = prov.get("data_origin")
+    if origin:
+        out["data_origin"] = str(origin)
+    if md:
+        out["metadata"] = md
+    return out
+
+
 def observation_payload(obs: Any) -> dict[str, Any]:
-    """Return the stable JSON payload stored as a SyncFleet operation."""
+    """Return the stable JSON payload stored as a SyncFleet operation.
+
+    Observations without metadata produce exactly the original seven-field
+    payload; provenance fields are added only when present.
+    """
     lat, lon = _location(obs)
-    return {
+    payload = {
         "robot_id": str(_get(obs, "robot_id", default="")),
         "timestamp": int(_get(obs, "timestamp", default=0)),
         "latitude": lat,
@@ -87,6 +128,8 @@ def observation_payload(obs: Any) -> dict[str, Any]:
         "sensor_value": _sensor_value(obs),
         "confidence": float(_get(obs, "confidence", default=1.0)),
     }
+    payload.update(_provenance_fields(_metadata(obs)))
+    return payload
 
 
 def observation_entity_id(obs: Any) -> str:

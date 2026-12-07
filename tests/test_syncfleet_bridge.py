@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from pyterrain_map import Observation
-from pyterrain_map.syncfleet import SyncFleetBridge, observation_payload
+from pyterrain_map.syncfleet import SyncFleetBridge, observation_entity_id, observation_payload
 
 
 def _find_syncfleet() -> str | None:
@@ -103,3 +103,45 @@ def test_observations_become_syncfleet_operations(tmp_path: Path) -> None:
     assert payloads["robot-1"] == observation_payload(thermal)
     # Deterministic entity ids make retries idempotent at the entity level.
     assert len({entity for entity, _ in rows}) == 2
+
+
+SIM_PROVENANCE = {
+    "schema_version": "provenance-v1",
+    "scenario_id": "urban_pothole_run",
+    "world_id": "w",
+    "seed": 7,
+    "data_origin": "simulation",
+    "producer": {"repo": "pyrobosimulator", "version": "0.12.6", "git_commit": None},
+    "sim_config": {"profile_sha256": "abc"},
+}
+
+
+def test_provenance_survives_the_bridge(tmp_path: Path) -> None:
+    from pyterrain_map.ros.adapters.base import add_provenance_v1
+
+    config, data_dir = _node(tmp_path)
+    base = dict(robot_id="robot_1", timestamp=1_000_002_000, lat=52.0, lon=13.0,
+                sensor_type="pothole", value_json='{"depth_m": 0.08}', confidence=0.9)
+    sim = Observation(**base)
+    add_provenance_v1(sim, SIM_PROVENANCE)
+    real = dict(base, metadata={"origin": "real_world", "schema_version": "observation-v1"})
+
+    # same place/time/value, different origin -> different entities
+    assert observation_entity_id(sim) != observation_entity_id(real)
+
+    SyncFleetBridge(binary=SYNCFLEET, config=config).apply_observations([sim, real])
+    with sqlite3.connect(data_dir / "syncfleet.db") as con:
+        rows = [json.loads(p) for (p,) in con.execute("SELECT payload FROM operation_journal")]
+    by_origin = {r["data_origin"]: r for r in rows}
+    assert set(by_origin) == {"simulation", "real_world"}
+    assert by_origin["simulation"]["provenance"] == SIM_PROVENANCE
+    assert by_origin["real_world"]["metadata"] == {"schema_version": "observation-v1"}
+
+
+def test_payload_without_metadata_is_unchanged() -> None:
+    obs = {"robot_id": "r", "timestamp": 1, "lat": 1.0, "lon": 2.0,
+           "sensor_type": "t", "value_json": "1", "confidence": 0.5}
+    assert set(observation_payload(obs)) == {
+        "robot_id", "timestamp", "latitude", "longitude",
+        "sensor_type", "sensor_value", "confidence",
+    }

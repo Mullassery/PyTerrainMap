@@ -1,8 +1,9 @@
 """Base class for sensor adapters."""
 
+import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 
 @dataclass
@@ -74,8 +75,9 @@ def add_provenance(obs, provenance: TemporalProvenance) -> None:
 
 def real_world_provenance(event_time_us: int) -> TemporalProvenance:
     """Provenance for genuine ROS/robot traffic (origin=real_world)."""
-    return TemporalProvenance(event_time_us=event_time_us, clock_source="ros_header",
-                              origin="real_world")
+    return TemporalProvenance(
+        event_time_us=event_time_us, clock_source="ros_header", origin="real_world"
+    )
 
 
 def simulation_provenance(
@@ -93,6 +95,31 @@ def simulation_provenance(
         sync_confidence=sync_confidence,
         temporal_confidence=temporal_confidence,
     )
+
+
+def add_provenance_v1(obs, block: Dict[str, Any]) -> None:
+    """Attach an ecosystem ``provenance-v1`` block (PHASE1 §5) to an observation.
+
+    Stored as JSON under ``metadata["provenance"]`` (metadata values are
+    strings) with ``origin`` mirrored from ``data_origin``, so the storage
+    layer, Postgres ``metadata`` column and the SyncFleet bridge all carry the
+    scenario/seed/producer identity of simulated observations.
+    Works on dict-metadata objects and the Rust ``Observation``
+    (``get_metadata`` / ``set_metadata``).
+    """
+    if block.get("schema_version") != "provenance-v1":
+        raise ValueError("expected a provenance-v1 block")
+    extra = {"provenance": json.dumps(block, sort_keys=True, separators=(",", ":"))}
+    if block.get("data_origin"):
+        extra["origin"] = str(block["data_origin"])
+    if hasattr(obs, "metadata") and isinstance(obs.metadata, dict):
+        obs.metadata.update(extra)
+    elif hasattr(obs, "get_metadata") and hasattr(obs, "set_metadata"):
+        md = dict(obs.get_metadata() or {})
+        md.update(extra)
+        obs.set_metadata(md)
+    else:
+        raise TypeError("observation has no metadata to attach provenance to")
 
 
 @dataclass
