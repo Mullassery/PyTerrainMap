@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-07
+
+### Added (robotics ecosystem)
+- Provenance on Python observations (`origin`, `schema_version`, temporal metadata, `trust_score`), persisted to PostgreSQL; `add_provenance_v1()` attaches an ecosystem provenance-v1 block.
+- `detect_changes()` uses the real change-detection engine.
+- Typed HTTP routes `/observations/:id`, `/observations/list`, `/query/temporal`, `/query/spatial-temporal`.
+
+### Fixed (robotics ecosystem)
+- The SyncFleet bridge carries data origin and provenance, and simulated and real observations of the same place and time get different entity ids.
+
 ### Fixed
 - Replaced deprecated `datetime.utcnow()`/`utcfromtimestamp()` usage in storage backends with timezone-aware UTC handling.
 - Removed the unused `asyncio_mode`/`pytest-asyncio` configuration; the suite has no async tests.
