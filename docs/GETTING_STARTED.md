@@ -21,7 +21,7 @@
 ### Step 1: Install PyTerrainMap
 
 ```bash
-pip install pyterrainMap
+pip install pyterrainmap
 ```
 
 ### Step 2: Configure Your Storage
@@ -229,7 +229,7 @@ asyncio.run(main())
 ```bash
 # Install on robot
 ssh spot-robot
-pip install pyterrainMap
+pip install pyterrainmap
 
 # Configure storage (choose ONE)
 pytm setup

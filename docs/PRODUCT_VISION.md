@@ -465,7 +465,7 @@ If PyTerrainMap also owned real-time obstacle avoidance, it would:
 
 ### Installation
 ```bash
-pip install pyterrainMap==1.0.4
+pip install pyterrainmap==1.0.4
 ```
 
 ### Quick Start: 3D Reconstruction

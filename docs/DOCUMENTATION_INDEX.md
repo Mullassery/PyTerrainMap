@@ -22,7 +22,7 @@
 3. Validate: Run regression test suite
 
 ### ⚡ Quick Deploy (Just want it running)
-1. Run: `pip install pyterrainMap`
+1. Run: `pip install pyterrainmap`
 2. Run: `pytm setup`
 3. Copy example from **[GETTING_STARTED.md#usage-examples](GETTING_STARTED.md#usage-examples)**
 

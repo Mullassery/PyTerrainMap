@@ -63,7 +63,7 @@ Installation
 
 .. code-block:: bash
 
-   pip install pyterrainMap
+   pip install pyterrainmap
 
 Requires Python 3.10+
 

@@ -152,7 +152,7 @@ User-friendly documentation:
 
 ### Setup Flow
 ```
-User runs: pip install pyterrainMap
+User runs: pip install pyterrainmap
            ↓
 User runs: pytm setup
            ↓
@@ -259,7 +259,7 @@ pyterrain-map/
 
 ### Example 1: Developer Setup (Local Testing)
 ```bash
-$ pip install pyterrainMap
+$ pip install pyterrainmap
 $ pytm setup
 
 Select warehouse (1-6): 5

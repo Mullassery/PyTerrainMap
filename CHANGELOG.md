@@ -265,7 +265,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prior observations back into memory (e.g. after a process restart).
   Previously this persistence existed only at the Rust level
   (`ServerState::with_backend()`) and was unreachable from
-  `pip install pyterrainMap`. Verified against a real local Postgres 16
+  `pip install pyterrainmap`. Verified against a real local Postgres 16
   container, which surfaced 6 real, previously-undiscovered bugs in the
   Postgres backend itself -- see Fixed, below.
 - `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `docs/internal/ROADMAP_HONEST.md`.
@@ -683,7 +683,7 @@ Special thanks to:
 ### Getting Started
 
 ```bash
-pip install pyterrainMap
+pip install pyterrainmap
 ```
 
 See [Quick Start Guide](../PyTerrainMap#quick-start) for usage examples.

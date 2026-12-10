@@ -46,10 +46,10 @@ Alpha (Development Status 3), version **1.12.0**. The append-only store, H3/temp
 ## Installation
 
 ```bash
-pip install pyterrainMap
+pip install pyterrainmap
 
 # or with uv
-uv pip install pyterrainMap
+uv pip install pyterrainmap
 
 python -c "import pyterrain_map; print(pyterrain_map.__version__)"
 ```

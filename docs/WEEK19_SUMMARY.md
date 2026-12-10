@@ -14,7 +14,7 @@
 - Direct Python access: `from pyterrain_map import ...`
 
 **Package Details**:
-- **Name (pip install)**: pyterrainMap
+- **Name (pip install)**: PyTerrainMap
 - **Import (Python)**: pyterrain_map (normalized by Python)
 - **Version**: 0.0.1
 - **Python Support**: 3.10+ (stable ABI forward-compatible)
@@ -28,7 +28,7 @@ cd pyterrain-map
 maturin develop
 
 # Production (when published)
-pip install pyterrainMap
+pip install pyterrainmap
 ```
 
 **Python Usage**:
@@ -153,7 +153,7 @@ System recognizes:
 
 **Trade-off**: ABI3 slightly more conservative feature set (acceptable)
 
-### 3. Package Name: pyterrainMap
+### 3. Package Name: PyTerrainMap
 **Decision**: Use camelCase in pip package name
 
 **Rationale**: User preference for unified branding across all projects
@@ -282,7 +282,7 @@ python/
 ```
 PYPROJECT_SETUP.md              (50+ lines: PyO3 architecture & roadmap)
 TEMPORAL_NORMALIZATION.md       (800+ lines: Comprehensive spec)
-PYTHON_BINDINGS.md              (Updated with pyterrainMap naming)
+PYTHON_BINDINGS.md              (Updated with PyTerrainMap naming)
 WEEK19_SUMMARY.md               (This file)
 ```
 
@@ -291,7 +291,7 @@ WEEK19_SUMMARY.md               (This file)
 ## Commits This Week
 
 1. Add PyO3 Python bindings for Rust core
-   - Enables `pip install pyterrainMap` and `from pyterrain_map import ...`
+   - Enables `pip install pyterrainmap` and `from pyterrain_map import ...`
    
 2. Implement temporal normalization: Time as first-class coordinate
    - TemporalMetadata (5 dimensions + clock + quality)

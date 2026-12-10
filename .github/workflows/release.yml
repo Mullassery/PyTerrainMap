@@ -133,8 +133,8 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --no-index --find-links dist --only-binary :all: --no-deps pyterrainMap
-          python -m pip install --find-links dist pyterrainMap
+          python -m pip install --no-index --find-links dist --only-binary :all: --no-deps PyTerrainMap
+          python -m pip install --find-links dist PyTerrainMap
       - name: Import
         shell: bash
         working-directory: ${{ runner.temp }}

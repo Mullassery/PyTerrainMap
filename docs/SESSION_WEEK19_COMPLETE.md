@@ -24,7 +24,7 @@
 
 ### What Was Built
 - PyO3 0.22 + abi3-py310 extension module
-- Package: `pip install pyterrainMap`
+- Package: `pip install pyterrainmap`
 - Import: `from pyterrain_map import ...`
 - CLI: `pytm` command
 - **Status:** Production-ready, imports successfully

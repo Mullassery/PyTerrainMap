@@ -6,14 +6,14 @@ Native Python package exposing PyTerrainMap Rust core via PyO3.
 
 ### From PyPI (When Available)
 ```bash
-pip install pyterrainMap
+pip install pyterrainmap
 ```
 
 ### From Source (Development)
 ```bash
 # Clone repository
 git clone ../pyterrainMap
-cd pyterrainMap
+cd PyTerrainMap
 
 # Build Python wheel
 maturin develop
@@ -372,7 +372,7 @@ PyTerrainMap Rust core ensures high performance:
 ### Import Error: "module 'pyterrain_map' not found"
 ```bash
 # Reinstall development mode
-pip uninstall pyterrainMap
+pip uninstall PyTerrainMap
 maturin develop
 ```
 

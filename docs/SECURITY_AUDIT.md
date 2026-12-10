@@ -1,7 +1,7 @@
 # Security Vulnerability Audit - PyTerrainMap
 
 **Audit Date:** 2026-10-27
-**Repository:** /Users/georgimullassery/Desktop/Projects/PyTerrainMap
+**Repository:** https://github.com/Mullassery/PyTerrainMap
 **Total Findings:** 652
 
 ## Summary

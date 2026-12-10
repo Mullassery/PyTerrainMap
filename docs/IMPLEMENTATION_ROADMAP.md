@@ -39,7 +39,7 @@ Phase 4: Advanced Features (Weeks 11-18)
 **Start here:**
 
 ```bash
-cd /Users/georgimullassery/PyTerrainMap
+cd PyTerrainMap
 cargo new --lib
 ```
 
@@ -898,7 +898,7 @@ pub struct Lineage {
 
 ```bash
 # Week 1-2: Create project structure
-cd /Users/georgimullassery/PyTerrainMap
+cd PyTerrainMap
 git checkout main
 
 # Create source files
@@ -915,7 +915,7 @@ cargo add h3 uuid parking_lot tokio
 cargo add pyo3 pyo3-asyncio --build
 
 # Week 5 (parallel): PyTerrainAI setup
-cd /Users/georgimullassery/pyterrain-ai
+cd pyterrain-ai
 mkdir -p pyterrain_ai/{access_control,temporal,anomaly,server}
 
 # Test everything

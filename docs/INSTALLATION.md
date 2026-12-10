@@ -6,12 +6,12 @@
 
 **Via pip (recommended):**
 ```bash
-pip install pyterrainMap
+pip install pyterrainmap
 ```
 
 **Via uv:**
 ```bash
-uv pip install pyterrainMap
+uv pip install pyterrainmap
 ```
 
 **From source:**
@@ -372,7 +372,7 @@ pytm setup
 ### "Module not found" error
 ```bash
 # Reinstall
-pip install --upgrade pyterrainMap
+pip install --upgrade PyTerrainMap
 ```
 
 ### Port already in use

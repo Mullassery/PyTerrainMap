@@ -68,7 +68,7 @@ body:
     attributes:
       label: Install method
       options:
-        - pip install pyterrainMap (wheel)
+        - pip install pyterrainmap (wheel)
         - Built from source (maturin develop)
     validations:
       required: true

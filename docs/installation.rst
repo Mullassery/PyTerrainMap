@@ -15,13 +15,13 @@ The easiest way to install PyTerrainMap is from PyPI:
 
 .. code-block:: bash
 
-   pip install pyterrainMap
+   pip install pyterrainmap
 
 For uv users:
 
 .. code-block:: bash
 
-   uv pip install pyterrainMap
+   uv pip install pyterrainmap
 
 Verify Installation
 --------------------
@@ -43,7 +43,7 @@ Native arm64 wheels are provided:
 
 .. code-block:: bash
 
-   pip install pyterrainMap  # Auto-selects arm64 wheel
+   pip install pyterrainmap  # Auto-selects arm64 wheel
 
 **macOS (Intel x86_64)**
 
@@ -51,7 +51,7 @@ x86_64 wheels are available:
 
 .. code-block:: bash
 
-   pip install pyterrainMap  # Auto-selects x86_64 wheel
+   pip install pyterrainmap  # Auto-selects x86_64 wheel
 
 **Linux (x86_64)**
 
@@ -59,7 +59,7 @@ Linux wheels support glibc 2.31+:
 
 .. code-block:: bash
 
-   pip install pyterrainMap
+   pip install pyterrainmap
 
 **Windows (x86_64)**
 
@@ -67,7 +67,7 @@ Windows wheels for Python 3.10-3.13:
 
 .. code-block:: bash
 
-   pip install pyterrainMap
+   pip install pyterrainmap
 
 Optional Dependencies
 ---------------------
@@ -76,38 +76,38 @@ For development and testing:
 
 .. code-block:: bash
 
-   pip install pyterrainMap[dev]
+   pip install pyterrainmap[dev]
 
 For documentation building:
 
 .. code-block:: bash
 
-   pip install pyterrainMap[docs]
+   pip install pyterrainmap[docs]
 
 For machine learning features:
 
 .. code-block:: bash
 
-   pip install pyterrainMap[scientific]
+   pip install pyterrainmap[scientific]
 
 For database backend support:
 
 .. code-block:: bash
 
-   pip install pyterrainMap[database]
+   pip install pyterrainmap[database]
 
 For image processing (georeferencing):
 
 .. code-block:: bash
 
-   pip install pyterrainMap[imaging]
+   pip install pyterrainmap[imaging]
 
 Install All Extras
 -------------------
 
 .. code-block:: bash
 
-   pip install pyterrainMap[dev,docs,scientific,database,imaging]
+   pip install pyterrainmap[dev,docs,scientific,database,imaging]
 
 Building from Source
 ---------------------
@@ -130,7 +130,7 @@ Ensure installation completed successfully:
 
 .. code-block:: bash
 
-   pip install --force-reinstall pyterrainMap
+   pip install --force-reinstall PyTerrainMap
 
 **Wheel compatibility error**
 

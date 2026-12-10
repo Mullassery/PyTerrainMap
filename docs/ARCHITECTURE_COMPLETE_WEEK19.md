@@ -17,7 +17,7 @@ Together, these form the complete foundation for a production-grade space-time i
 ### Status: Production-Ready Phase 1
 
 **What This Enables:**
-- `pip install pyterrainMap` → direct installation
+- `pip install pyterrainmap` → direct installation
 - `from pyterrain_map import ...` → native Python access
 - `pytm` CLI → command-line interface
 - AI agent integration → Claude Code MCP tools
@@ -39,7 +39,7 @@ Together, these form the complete foundation for a production-grade space-time i
    analysis = engine.analyze(..., device="cuda:0")
    ```
 
-3. **Package Naming**: `pyterrainMap` (pip) → `pyterrain_map` (Python import)
+3. **Package Naming**: `PyTerrainMap` (pip) → `pyterrain_map` (Python import)
    - User preference for camelCase branding
    - Python normalizes to underscore convention
 
@@ -444,7 +444,7 @@ memory/
 ## Commits This Week
 
 1. Add PyO3 Python bindings for Rust core
-   - Package: pyterrainMap, import: pyterrain_map
+   - Package: PyTerrainMap, import: pyterrain_map
    - maturin develop builds successfully
 
 2. Implement temporal normalization: Time as first-class coordinate

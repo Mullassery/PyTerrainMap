@@ -39,7 +39,7 @@ Caused by: unable to link Python symbols from Anaconda Python 3.13
 
 3. **Use Pre-built Wheel** (macOS arm64 only — see Platform Support below)
    ```bash
-   pip install pyterrainMap
+   pip install pyterrainmap
    # Downloads the pre-built macOS arm64 wheel; no compilation needed.
    # Other platforms fall through to a source build, which this
    # workaround doesn't avoid.
@@ -185,7 +185,7 @@ If you encounter issues:
 
 1. **Check PyPI Installation First**
    ```bash
-   pip install pyterrainMap --force-reinstall
+   pip install pyterrainmap --force-reinstall
    ```
 
 2. **Python Version Check**

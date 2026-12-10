@@ -45,7 +45,7 @@ where the table's dating was in question (see the Postgres note below).
   indices on startup — a server configured with a backend no longer loses
   history on restart. **This is Rust-level only: the Python API's backend
   factory still isn't wired up**, per the same commit's own message, so
-  `pip install pyterrainMap` users still get in-memory-only behavior today.
+  `pip install pyterrainmap` users still get in-memory-only behavior today.
   SQLite/BigQuery backends remain schema/config types with no live connection.
 - **H3 rollup compaction** (`src/storage/rollup.rs`, `CompactionPolicy`) is
   real — reads a time window of observations and produces real

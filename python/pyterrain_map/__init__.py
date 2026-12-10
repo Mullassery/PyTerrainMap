@@ -55,7 +55,7 @@ try:
 except ImportError as e:
     raise ImportError(
         "Failed to import PyTerrainMap Rust extension. "
-        "Please install from PyPI: pip install pyterrainMap"
+        "Please install from PyPI: pip install pyterrainmap"
     ) from e
 
 # Re-export every class/function the Rust extension registers (PyTerrainAnalysis,

@@ -8,7 +8,7 @@ Installation
 
 .. code-block:: bash
 
-   pip install pyterrainMap
+   pip install pyterrainmap
 
 Creating Your First Map
 -----------------------
