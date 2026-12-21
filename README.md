@@ -2,10 +2,19 @@
 
 Spatial intelligence platform for multi-robot terrain mapping — an append-only, H3-indexed observation store with temporal decay, a real HTTP/HTTPS API server, and terrain-intelligence helpers, built on a Rust core with PyO3 bindings.
 
-[![CI](../PyTerrainMap/actions/workflows/ci.yml/badge.svg)](../PyTerrainMap/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/pyterrainMap)](https://pypi.org/project/pyterrainMap/)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+<!-- badges:start -->
+[![PyPI Version](https://img.shields.io/pypi/v/PyTerrainMap?logo=pypi&logoColor=white)](https://pypi.org/project/PyTerrainMap/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/PyTerrainMap?label=downloads%2Fmonth&logo=pypi&logoColor=white)](https://pypistats.org/packages/pyterrainmap)
+[![Python Versions](https://img.shields.io/pypi/pyversions/PyTerrainMap?logo=python&logoColor=white)](https://pypi.org/project/PyTerrainMap/)
+[![License](https://img.shields.io/github/license/Mullassery/PyTerrainMap)](https://github.com/Mullassery/PyTerrainMap/blob/main/LICENSE)
+
+[![CI](https://github.com/Mullassery/PyTerrainMap/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mullassery/PyTerrainMap/actions/workflows/ci.yml)
+
+[![GitHub Stars](https://img.shields.io/github/stars/Mullassery/PyTerrainMap?style=social)](https://github.com/Mullassery/PyTerrainMap/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/Mullassery/PyTerrainMap?style=social)](https://github.com/Mullassery/PyTerrainMap/forks)
+[![Last Commit](https://img.shields.io/github/last-commit/Mullassery/PyTerrainMap)](https://github.com/Mullassery/PyTerrainMap/commits/main)
+[![Open Issues](https://img.shields.io/github/issues/Mullassery/PyTerrainMap)](https://github.com/Mullassery/PyTerrainMap/issues)
+<!-- badges:end -->
 
 ## What it is
 
