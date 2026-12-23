@@ -52,6 +52,22 @@ PyTerrainMap is an append-only observation store for multi-robot terrain data (`
 
 Alpha (Development Status 3), version **1.12.0**. The append-only store, H3/temporal indexing, HTTP/HTTPS server, PostgreSQL persistence, and terrain-slope intelligence are implemented and tested. The Rust core is now **`cargo clippy --release -- -D warnings` clean (0 warnings)** and the Rust lib suite passes (**845 passed, 2 ignored**) with `PYO3_PYTHON=<python3.10+> cargo test --release --no-default-features --features database --lib`; the remaining dead-code fields have been wired into real behavior (temporal decay application, cache update policy, scheduler temporal-correction queue, fleet conflict resolution, predictive-caching learning rates, Postgres table name, federated query accessors). PyPI publishes **macOS arm64** wheels; CI builds and smoke-tests Linux x86_64/aarch64 and Windows x86_64 wheels as artifacts, but those are not yet published to PyPI. Other platforms build from the source distribution with a Rust toolchain. See [docs/DATA_INTEGRITY.md](docs/DATA_INTEGRITY.md) and `docs/` for details.
 
+## What is tested
+
+**Well**: automated tests run the real code, including failures, against the real database or service it needs. **Partly**: only some paths are tested, or a local stand-in replaces the outside service. **No**: no automated test runs it. Try anything not marked **Well** with your own setup before you rely on it.
+
+| Area | Tested | How | Not tested |
+|---|---|---|---|
+| Storing observations, search, fading | **Well** | 850 Rust tests, and Python tests | Very large maps |
+| HTTP and HTTPS server | **Well** | Real requests | Many robots at once |
+| ROS 2 sensors | **Partly** | Messages made by the tests | A real robot |
+| Terrain height and weather | **Partly** | The calculations only | The live services: that test is always skipped |
+| SyncFleet and StatGuardian | **Partly** | A small part of the code | Not connected: call it yourself |
+| PostgreSQL | **No** | One test, which is always skipped | Saving and reading back |
+| S3, Google and Azure storage | **No** | No test | No known gap |
+
+Last checked: 2026-12-23.
+
 ## Installation
 
 ```bash
