@@ -96,8 +96,9 @@ usd = ["usd-core>=23.11"]
 # - Any non-OSS packages
 
 [project.urls]
+Homepage = "https://github.com/Mullassery/PyTerrainMap"
 Repository = "https://github.com/Mullassery/PyTerrainMap"
-Documentation = "https://github.com/Mullassery/PyTerrainMap/blob/main/PYTHON_BINDINGS.md"
+Documentation = "https://github.com/Mullassery/PyTerrainMap/blob/main/docs/PYTHON_BINDINGS.md"
 Issues = "https://github.com/Mullassery/PyTerrainMap/issues"
 
 [project.scripts]
