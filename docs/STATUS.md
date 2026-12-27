@@ -34,8 +34,6 @@
   scoring and semantic classification are partial; splat temporal decay is a
   no-op.
 - SQLite and BigQuery are configuration/schema types without live connections.
-- Known failing Rust test is documented in the README
-  (`test_score_frontier_with_high_uncertainty`).
 
 ## Verified gaps
 
