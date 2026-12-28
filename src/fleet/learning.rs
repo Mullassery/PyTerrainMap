@@ -32,12 +32,13 @@ impl FleetLearningModel {
     pub fn update(&mut self, _observation: &TemporalPoint, is_correct: bool) {
         self.observations_seen += 1;
 
-        let update_rate = 0.1; // Learning rate
+        // Share of correct observations, counting one imagined success and one failure so
+        // that it starts at 0.5 and a single result does not decide it
+        let seen = self.observations_seen as f32;
+        self.accuracy = (self.accuracy * (seen + 1.0) + is_correct as u32 as f32) / (seen + 2.0);
         if is_correct {
-            self.accuracy = (self.accuracy + update_rate).min(1.0);
             self.confidence = (self.confidence + 0.05).min(1.0);
         } else {
-            self.accuracy = (self.accuracy - update_rate).max(0.0);
             self.confidence = (self.confidence - 0.05).max(0.0);
         }
     }
@@ -161,14 +162,14 @@ impl FleetLearningEngine {
         self.update_global_accuracy();
     }
 
-    /// Predict elevation at location based on learned patterns
-    pub fn predict_elevation(&self, x: f32, _y: f32, search_radius: f32) -> Option<(f32, f32)> {
+    /// Predict (elevation, confidence) from the patterns learned within `search_radius`
+    pub fn predict_elevation(&self, x: f32, y: f32, search_radius: f32) -> Option<(f32, f32)> {
         let mut nearby_patterns = Vec::new();
 
-        for (location, pattern) in &self.patterns {
-            let dx = location.parse::<f32>().ok()? - x; // This is imperfect, but shows the idea
-            if dx.abs() < search_radius {
-                nearby_patterns.push((pattern, dx.abs()));
+        for pattern in self.patterns.values() {
+            let distance = (pattern.location.0 - x).hypot(pattern.location.1 - y);
+            if distance < search_radius {
+                nearby_patterns.push((pattern, distance));
             }
         }
 
@@ -315,5 +316,15 @@ mod tests {
         let stats = engine.statistics();
         assert_eq!(stats.total_robots, 1);
         assert_eq!(stats.global_accuracy, 0.5);
+    }
+
+    #[test]
+    fn test_predicts_from_patterns_near_in_both_directions() {
+        let mut engine = FleetLearningEngine::new();
+        engine.patterns.insert("a".to_string(), LearnedPattern::new((1.0, 1.0), 10.0));
+        engine.patterns.insert("b".to_string(), LearnedPattern::new((1.0, 50.0), 99.0));
+        let (elevation, confidence) = engine.predict_elevation(1.0, 1.0, 5.0).unwrap();
+        assert_eq!((elevation, confidence), (10.0, 0.5));
+        assert!(engine.predict_elevation(1.0, 25.0, 5.0).is_none());
     }
 }

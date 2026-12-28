@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// Combined path cost from graph edges and Gaussian observations
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UnifiedPathCost {
-    /// Base cost from traversability graph (edge traversal history)
+    /// What doubts about the graph edge add; zero when no edge was given
     pub graph_cost: f32,
     /// Cost from Gaussian terrain observations
     pub gaussian_cost: f32,
@@ -61,7 +61,7 @@ impl UnifiedPathPlanner {
         let confidence = 1.0 - avg_uncertainty;
 
         UnifiedPathCost {
-            graph_cost: 0.0,  // Placeholder: would query graph edges if available
+            graph_cost: 0.0,
             gaussian_cost: gaussian_path_cost.terrain_cost
                 + gaussian_path_cost.elevation_cost
                 + gaussian_path_cost.uncertainty_cost,
@@ -73,8 +73,7 @@ impl UnifiedPathPlanner {
 
     /// Compute path cost with graph edge history integration
     ///
-    /// For known graph edges, blend graph-based costs (from historical traversals)
-    /// with Gaussian-based costs for more robust estimates.
+    /// The less confident the edge, the more it adds: up to a fifth of the cost without it.
     pub fn path_cost_with_graph_edges(
         &self,
         from_node: &Node,
@@ -88,10 +87,8 @@ impl UnifiedPathPlanner {
         // Base Gaussian cost
         let mut unified = self.path_cost(from_pos, to_pos, gaussian_store);
 
-        // Blend with graph edge confidence
-        // High-confidence edges reduce overall cost
-        unified.graph_cost = edge.confidence * 0.2;  // Edge confidence contributes ~20% to cost
-        unified.total_cost = (unified.gaussian_cost * 0.8) + (unified.graph_cost * 0.2);
+        unified.graph_cost = 0.2 * (1.0 - edge.confidence.clamp(0.0, 1.0)) * unified.total_cost;
+        unified.total_cost += unified.graph_cost;
 
         // Confidence is product of graph and Gaussian confidence
         unified.confidence *= edge.confidence;
@@ -99,10 +96,7 @@ impl UnifiedPathPlanner {
         unified
     }
 
-    /// Find lowest-cost path considering both graph structure and Gaussian uncertainty
-    ///
-    /// This is a simplified version that finds direct cost between two points.
-    /// A full implementation would do graph-based pathfinding with Gaussian-weighted edges.
+    /// Cost of going straight from one position to the other. No other route is looked for.
     pub fn find_best_route(
         &self,
         from_pos: [f64; 3],
@@ -163,5 +157,28 @@ mod tests {
 
         // With observations: lower uncertainty = higher confidence
         assert!(cost.confidence > 0.3);
+    }
+
+    #[test]
+    fn test_a_doubtful_edge_costs_more() {
+        use crate::traversability::{EdgeType, NodeType};
+        let node = |id: &str, lat| {
+            let kind = NodeType::Zone { zone_type: "yard".to_string(), area_m2: 10.0 };
+            Node::new(id.to_string(), kind, (lat, -74.0, 0.0))
+        };
+        let (a, b) = (node("a", 40.0), node("b", 40.001));
+        let cost = |confidence| {
+            let mut edge = Edge::new(
+                "ab".to_string(), "a".to_string(), "b".to_string(),
+                EdgeType::Path { surface_type: "gravel".to_string(), distance: 111.0, clearance_height: None },
+                111.0, true,
+            );
+            edge.confidence = confidence;
+            UnifiedPathPlanner::new()
+                .path_cost_with_graph_edges(&a, &b, &edge, &GaussianSplatStore::new())
+                .total_cost
+        };
+        assert!(cost(0.2) > cost(0.9));
+        assert!(cost(1.0) > 0.0);
     }
 }

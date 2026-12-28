@@ -167,16 +167,15 @@ impl MultiBackendInserter {
         }
     }
 
-    /// Insert with replication policy
+    /// Insert, and with replication on also copy hot data to the `bigquery` backend.
+    /// Fails if that is not registered or refuses, although the first copy was then stored.
     pub async fn insert_with_replication(&self, obs: &StorageObservation) -> BackendResult<String> {
         // Always insert to hot tier (PostgreSQL)
         let id = self.router.route_insert(obs).await?;
 
-        // Optionally replicate to warm tier (BigQuery) asynchronously
-        if self.replicate_hot_to_warm {
-            // Fire-and-forget replication
-            // In production, this would be queued for async processing
-            // let _ = tokio::spawn(self._replicate_to_warm(obs.clone()));
+        // Copy to the warm tier, unless that is where it just went
+        if self.replicate_hot_to_warm && self.router._estimate_tier(obs.timestamp) == DataTier::Hot {
+            self.router.registry.get("bigquery")?.insert_observation(obs).await?;
         }
 
         Ok(id)

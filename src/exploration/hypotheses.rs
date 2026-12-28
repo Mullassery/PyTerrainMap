@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use crate::traversability::{TraversabilityObservation, Node};
+use crate::traversability::{Node, NodeType, TraversabilityObservation};
 
 /// A hypothesis prediction value
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -118,50 +118,48 @@ impl HypothesisManager {
         }
     }
 
-    /// Generate hypotheses for an element
+    /// Hypotheses about how an unexplored element connects, from the kinds of node around it:
+    /// a door next to a room, a passage next to open ground, and stairs, a ramp or whatever a
+    /// vertical transition is next to one.
+    ///
+    /// Each nearby node is evidence for one kind of connector. Confidence is that kind's share
+    /// of them, held back while there are few: `n / (total + 1)`. No nodes, no hypotheses.
     pub fn generate_hypotheses(
         &mut self,
         element_id: &str,
-        _context: &[Node],
+        context: &[Node],
     ) -> Vec<Hypothesis> {
-        let mut hypotheses = Vec::new();
+        let mut evidence: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for node in context {
+            let connector = match &node.node_type {
+                NodeType::IndoorRoom { .. } => "door",
+                NodeType::TerrainCell { .. } | NodeType::Zone { .. } => "path",
+                NodeType::VerticalTransition { transition_type, .. } => transition_type,
+                NodeType::Landmark { .. } => continue,
+            };
+            evidence
+                .entry(connector.to_string())
+                .or_default()
+                .push(format!("{} is a {}", node.id, node.node_type.type_name()));
+        }
+        let total: usize = evidence.values().map(Vec::len).sum();
 
-        // Hypothesis 1: Connector exists (door)
-        let mut h1 = Hypothesis::new(
-            format!("{}_door", element_id),
-            element_id.to_string(),
-            HypothesisType::ConnectorExists("door".to_string()),
-        );
-        h1.add_evidence("typical_office_pattern".to_string());
-        h1.confidence = 0.6;
-        hypotheses.push(h1);
+        let hypotheses: Vec<Hypothesis> = evidence
+            .into_iter()
+            .map(|(connector, evidence)| {
+                let mut hypothesis = Hypothesis::new(
+                    format!("{element_id}_{connector}"),
+                    element_id.to_string(),
+                    HypothesisType::ConnectorExists(connector),
+                );
+                hypothesis.confidence = evidence.len() as f32 / (total + 1) as f32;
+                hypothesis.supporting_evidence = evidence;
+                hypothesis
+            })
+            .collect();
 
-        // Hypothesis 2: Connector exists (corridor)
-        let mut h2 = Hypothesis::new(
-            format!("{}_corridor", element_id),
-            element_id.to_string(),
-            HypothesisType::ConnectorExists("corridor".to_string()),
-        );
-        h2.add_evidence("open_layout".to_string());
-        h2.confidence = 0.3;
-        hypotheses.push(h2);
-
-        // Hypothesis 3: Dead end (no connector)
-        let mut h3 = Hypothesis::new(
-            format!("{}_dead_end", element_id),
-            element_id.to_string(),
-            HypothesisType::ConnectorExists("dead_end".to_string()),
-        );
-        h3.add_evidence("boundary_region".to_string());
-        h3.confidence = 0.1;
-        hypotheses.push(h3);
-
-        // Store hypotheses
-        self.hypotheses
-            .entry(element_id.to_string())
-            .or_default()
-            .extend(hypotheses.clone());
-
+        // Generating again replaces the previous answer
+        self.hypotheses.insert(element_id.to_string(), hypotheses.clone());
         hypotheses
     }
 
@@ -224,13 +222,13 @@ impl HypothesisManager {
         self.prediction_history.push(outcome);
     }
 
-    /// Get prediction accuracy (across all predictions)
-    pub fn average_accuracy(&self) -> f32 {
+    /// Mean accuracy of the recorded outcomes, or `None` before there are any
+    pub fn average_accuracy(&self) -> Option<f32> {
         if self.prediction_history.is_empty() {
-            return 0.5;
+            return None;
         }
         let total: f32 = self.prediction_history.iter().map(|p| p.accuracy).sum();
-        total / self.prediction_history.len() as f32
+        Some(total / self.prediction_history.len() as f32)
     }
 }
 
@@ -308,38 +306,37 @@ mod tests {
         assert_eq!(manager.prediction_history.len(), 0);
     }
 
-    #[test]
-    fn test_generate_hypotheses() {
-        let mut manager = HypothesisManager::new();
-        let hypotheses = manager.generate_hypotheses("elem_1", &[]);
-
-        assert_eq!(hypotheses.len(), 3);
-        assert!(hypotheses.iter().any(|h| h.confidence == 0.6));
-        assert!(hypotheses.iter().any(|h| h.confidence == 0.3));
-        assert!(hypotheses.iter().any(|h| h.confidence == 0.1));
+    fn context() -> Vec<Node> {
+        let room = || NodeType::IndoorRoom {
+            width: 4.0, depth: 4.0, height: 3.0, floor_material: "wood".to_string(),
+        };
+        let stairs = NodeType::VerticalTransition {
+            transition_type: "stairs".to_string(), vertical_rise: 3.0, slope_angle: 30.0,
+        };
+        [("r1", room()), ("r2", room()), ("s1", stairs)]
+            .map(|(id, kind)| Node::new(id.to_string(), kind, (0.0, 0.0, 0.0)))
+            .to_vec()
     }
 
     #[test]
-    fn test_get_top_hypothesis() {
+    fn test_hypotheses_come_from_the_nodes_nearby() {
         let mut manager = HypothesisManager::new();
-        manager.generate_hypotheses("elem_1", &[]);
+        assert!(manager.generate_hypotheses("elem_1", &[]).is_empty());
+        assert!(manager.get_top_hypothesis("elem_1").is_none());
 
-        let top = manager.get_top_hypothesis("elem_1");
-        assert!(top.is_some());
-        assert_eq!(top.unwrap().confidence, 0.6);
+        let hypotheses = manager.generate_hypotheses("elem_1", &context());
+        assert_eq!(hypotheses.len(), 2);
+        let top = manager.get_top_hypothesis("elem_1").unwrap();
+        assert_eq!((top.id.as_str(), top.confidence), ("elem_1_door", 0.5));
+        assert_eq!(top.supporting_evidence, ["r1 is a indoor_room", "r2 is a indoor_room"]);
     }
 
     #[test]
     fn test_remove_hypothesis() {
         let mut manager = HypothesisManager::new();
-        manager.generate_hypotheses("elem_1", &[]);
-
-        let before = manager.get_hypotheses("elem_1").len();
+        manager.generate_hypotheses("elem_1", &context());
         manager.remove_hypothesis("elem_1", "elem_1_door");
-        let after = manager.get_hypotheses("elem_1").len();
-
-        assert_eq!(before, 3);
-        assert_eq!(after, 2);
+        assert_eq!(manager.get_hypotheses("elem_1").len(), 1);
     }
 
     #[test]
@@ -364,6 +361,6 @@ mod tests {
             outcome_timestamp: 0,
         });
 
-        assert_eq!(manager.average_accuracy(), 0.5);
+        assert_eq!(manager.average_accuracy(), Some(0.5));
     }
 }

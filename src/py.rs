@@ -22,7 +22,7 @@ use crate::py_gaussian_splatting::{
     PyBotObservationMessage, PyBotStatus, PyFleetCoordinator,
 };
 use crate::py_query_functions::{
-    analyze_terrain, assess_mobility, detect_changes, explain_field, fuse_observations,
+    analyze_terrain, assess_mobility, detect_changes, explain_field, fuse_observations, h3_cell,
     is_accessible, query_by_sensor,
 };
 use crate::py_server::{start_server, PyServerHandle};
@@ -81,6 +81,7 @@ fn pyterrain_map(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     // High-level query/intelligence functions (analyze_terrain, assess_mobility, etc.)
     m.add_function(wrap_pyfunction!(analyze_terrain, m)?)?;
     m.add_function(wrap_pyfunction!(assess_mobility, m)?)?;
+    m.add_function(wrap_pyfunction!(h3_cell, m)?)?;
     m.add_function(wrap_pyfunction!(detect_changes, m)?)?;
     m.add_function(wrap_pyfunction!(fuse_observations, m)?)?;
     m.add_function(wrap_pyfunction!(query_by_sensor, m)?)?;

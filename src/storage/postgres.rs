@@ -8,7 +8,7 @@ use sqlx::{PgPool, Row};
 use crate::storage::backends::{
     StorageBackend, BackendCapabilities, BackendResult, BackendError,
     ObservationId, StorageFormat, StorageObservation, Region, TimeRange,
-    AggregationQuery, AggregationOp, AggregationResult, HealthStatus,
+    AggregationQuery, AggregationResult, HealthStatus,
 };
 use async_trait::async_trait;
 
@@ -316,6 +316,10 @@ impl StorageBackend for PostgresBackend {
         &self,
         id: &ObservationId,
     ) -> BackendResult<Option<StorageObservation>> {
+        // The column is a UUID, so nothing else can be in it
+        let Ok(id) = uuid::Uuid::parse_str(&id.0) else {
+            return Ok(None);
+        };
         let row = sqlx::query(
             r#"
             SELECT id, robot_id, timestamp_us, latitude, longitude, sensor_type, value_json::text AS value_json, confidence, metadata::text AS metadata, trust_score
@@ -323,7 +327,7 @@ impl StorageBackend for PostgresBackend {
             WHERE id = $1
             "#,
         )
-        .bind(&id.0)
+        .bind(id)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| BackendError {
@@ -358,40 +362,37 @@ impl StorageBackend for PostgresBackend {
         &self,
         query: &AggregationQuery,
     ) -> BackendResult<AggregationResult> {
-        let result = match &query.operation {
-            AggregationOp::Count => {
-                let row = sqlx::query(
-                    r#"
-                    SELECT COUNT(*) as count
-                    FROM pyterrain_observations
-                    WHERE timestamp_us >= $1 AND timestamp_us <= $2
-                    "#,
-                )
-                .bind(query.time_range.start_us)
-                .bind(query.time_range.end_us)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|e| BackendError {
-                    backend: "postgres".to_string(),
-                    operation: "aggregate".to_string(),
-                    message: format!("Aggregation failed: {}", e),
-                })?;
+        query.only_count("postgres")?;
+        let region = query.region.as_ref();
+        let row = sqlx::query(
+            r#"
+            SELECT COUNT(*) as count
+            FROM pyterrain_observations
+            WHERE timestamp_us >= $1 AND timestamp_us <= $2
+              AND ($3::float8 IS NULL OR latitude BETWEEN $3 AND $4)
+              AND ($5::float8 IS NULL OR longitude BETWEEN $5 AND $6)
+            "#,
+        )
+        .bind(query.time_range.start_us)
+        .bind(query.time_range.end_us)
+        .bind(region.map(|r| r.south))
+        .bind(region.map(|r| r.north))
+        .bind(region.map(|r| r.west))
+        .bind(region.map(|r| r.east))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| BackendError {
+            backend: "postgres".to_string(),
+            operation: "aggregate".to_string(),
+            message: format!("Aggregation failed: {}", e),
+        })?;
 
-                let count: i64 = row.get("count");
-                AggregationResult {
-                    value: count as f64,
-                    count: count as u64,
-                    groups: std::collections::HashMap::new(),
-                }
-            }
-            _ => AggregationResult {
-                value: 0.0,
-                count: 0,
-                groups: std::collections::HashMap::new(),
-            },
-        };
-
-        Ok(result)
+        let count: i64 = row.get("count");
+        Ok(AggregationResult {
+            value: count as f64,
+            count: count as u64,
+            groups: std::collections::HashMap::new(),
+        })
     }
 
     async fn delete_expired(&self) -> BackendResult<usize> {

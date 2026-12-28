@@ -114,8 +114,27 @@ fn test_multi_hypothesis_competition() {
     let mut mgr = HypothesisManager::new();
 
     // Generate competing hypotheses
-    let hypotheses = mgr.generate_hypotheses("elem_1", &[]);
-    assert_eq!(hypotheses.len(), 3);
+    let room = Node::new(
+        "room".to_string(),
+        NodeType::IndoorRoom {
+            width: 4.5,
+            depth: 3.5,
+            height: 2.8,
+            floor_material: "carpet".to_string(),
+        },
+        (0.0, 0.0, 0.0),
+    );
+    let stairs = Node::new(
+        "stairs".to_string(),
+        NodeType::VerticalTransition {
+            transition_type: "stairs".to_string(),
+            vertical_rise: 3.0,
+            slope_angle: 30.0,
+        },
+        (4.0, 0.0, 0.0),
+    );
+    let hypotheses = mgr.generate_hypotheses("elem_1", &[room, stairs]);
+    assert_eq!(hypotheses.len(), 2);
 
     // Simulate evidence supporting first hypothesis
     mgr.hypotheses.get_mut("elem_1").unwrap()[0]

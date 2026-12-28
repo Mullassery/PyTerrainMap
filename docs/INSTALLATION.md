@@ -263,7 +263,7 @@ After setup, PyTerrainMap creates these files in `~/.pyterrain/`:
 }
 ```
 
-### `credentials.json` (Sensitive - encrypted in production)
+### `credentials.json` (passwords in plain text, readable only by you)
 ```json
 {
   "warehouse": "postgresql",

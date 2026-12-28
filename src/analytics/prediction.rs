@@ -1,7 +1,7 @@
 //! Terrain Prediction & Extrapolation
 //!
 //! Phase 6.1: Predict terrain elevation at unobserved locations using
-//! spatial interpolation, regression, and machine learning.
+//! inverse distance weighting or a plane fitted by least squares.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -10,10 +10,7 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum PredictionModel {
     LinearRegression,
-    PolynomialRegression(u32), // degree
     InverseDistance,           // Inverse Distance Weighting
-    KrigingOrdinary,           // Kriging interpolation
-    NeuralNetwork,             // NN-based (placeholder)
 }
 
 /// Training sample for regression
@@ -102,6 +99,8 @@ pub struct TerrainPredictor {
     pub coefficients: RegressionCoefficients,
     pub training_samples: Vec<TrainingSample>,
     pub predictions_cache: HashMap<String, ElevationPrediction>,
+    trained: bool,
+    residual_std: f32,
 }
 
 impl TerrainPredictor {
@@ -112,6 +111,8 @@ impl TerrainPredictor {
             coefficients: RegressionCoefficients::new(),
             training_samples: Vec::new(),
             predictions_cache: HashMap::new(),
+            trained: false,
+            residual_std: f32::NAN,
         }
     }
 
@@ -119,81 +120,64 @@ impl TerrainPredictor {
     pub fn add_sample(&mut self, sample: TrainingSample) {
         self.training_samples.push(sample);
         self.predictions_cache.clear(); // Invalidate cache
+        self.trained = false;
     }
 
-    /// Train linear regression model
+    /// Fit the plane `z = a + b*x + c*y` by weighted least squares.
+    ///
+    /// Returns false, leaving the coefficients alone, with fewer than three samples or when
+    /// they all lie on one line.
     pub fn train_linear(&mut self) -> bool {
-        if self.training_samples.len() < 3 {
+        let samples = || {
+            self.training_samples.iter().map(|s| {
+                (s.location.0 as f64, s.location.1 as f64, s.elevation as f64, s.weight as f64)
+            })
+        };
+        let total: f64 = samples().map(|s| s.3).sum();
+        if self.training_samples.len() < 3 || total.is_nan() || total <= 0.0 {
             return false;
         }
+        let mean = |f: &dyn Fn((f64, f64, f64)) -> f64| {
+            samples().map(|(x, y, z, w)| w * f((x, y, z))).sum::<f64>() / total
+        };
+        let (mx, my, mz) = (mean(&|p| p.0), mean(&|p| p.1), mean(&|p| p.2));
+        let xx = mean(&|p| (p.0 - mx).powi(2));
+        let yy = mean(&|p| (p.1 - my).powi(2));
+        let xy = mean(&|p| (p.0 - mx) * (p.1 - my));
+        let xz = mean(&|p| (p.0 - mx) * (p.2 - mz));
+        let yz = mean(&|p| (p.1 - my) * (p.2 - mz));
 
-        // Simple linear regression: z = a + b*x + c*y
-        let n = self.training_samples.len() as f32;
-        let mut sum_x = 0.0;
-        let mut sum_y = 0.0;
-        let mut sum_z = 0.0;
-        let mut sum_x2 = 0.0;
-        let mut sum_y2 = 0.0;
-        let mut sum_xz = 0.0;
-        let mut sum_yz = 0.0;
-
-        for sample in &self.training_samples {
-            let x = sample.location.0;
-            let y = sample.location.1;
-            let z = sample.elevation;
-            let w = sample.weight;
-
-            sum_x += x * w;
-            sum_y += y * w;
-            sum_z += z * w;
-            sum_x2 += x * x * w;
-            sum_y2 += y * y * w;
-            sum_xz += x * z * w;
-            sum_yz += y * z * w;
-        }
-
-        let mean_x = sum_x / n;
-        let mean_y = sum_y / n;
-        let mean_z = sum_z / n;
-
-        // Compute covariances
-        let var_x = sum_x2 / n - mean_x * mean_x;
-        let var_y = sum_y2 / n - mean_y * mean_y;
-        let cov_xz = sum_xz / n - mean_x * mean_z;
-        let cov_yz = sum_yz / n - mean_y * mean_z;
-
-        // Solve system (simplified for 2D)
-        let det = var_x * var_y;
-        if det.abs() < 1e-6 {
+        let det = xx * yy - xy * xy;
+        if det.is_nan() || det <= 1e-9 * xx * yy {
             return false;
         }
+        let b = (xz * yy - yz * xy) / det;
+        let c = (yz * xx - xz * xy) / det;
+        let a = mz - b * mx - c * my;
 
-        self.coefficients.x_coeff = (cov_xz * var_y - cov_yz * var_y) / det;
-        self.coefficients.y_coeff = (cov_yz * var_x - cov_xz * var_x) / det;
-        self.coefficients.intercept = mean_z - self.coefficients.x_coeff * mean_x - self.coefficients.y_coeff * mean_y;
-
-        // Compute R-squared
-        let mut ss_res = 0.0;
-        let mut ss_tot = 0.0;
-        for sample in &self.training_samples {
-            let predicted = self.coefficients.predict(sample.location.0, sample.location.1);
-            let residual = sample.elevation - predicted;
-            ss_res += residual * residual;
-            ss_tot += (sample.elevation - mean_z).powi(2);
-        }
-
-        self.coefficients.r_squared = if ss_tot > 0.0 { 1.0 - (ss_res / ss_tot) } else { 0.0 };
-
+        let residual = mean(&|p| (p.2 - (a + b * p.0 + c * p.1)).powi(2));
+        let spread = mean(&|p| (p.2 - mz).powi(2));
+        self.coefficients = RegressionCoefficients {
+            intercept: a as f32,
+            x_coeff: b as f32,
+            y_coeff: c as f32,
+            r_squared: if spread > 0.0 { (1.0 - residual / spread) as f32 } else { 1.0 },
+            ..Default::default()
+        };
+        let n = self.training_samples.len() as f64;
+        self.residual_std = if n > 3.0 { (residual * n / (n - 3.0)).sqrt() as f32 } else { f32::NAN };
+        self.trained = true;
         true
     }
 
-    /// Predict using inverse distance weighting
+    /// Predict using inverse distance weighting. The confidence is `1 / (1 + distance to the
+    /// nearest sample)`, a rule of thumb.
     pub fn predict_idw(&mut self, x: f32, y: f32, power: f32) -> Option<ElevationPrediction> {
         if self.training_samples.is_empty() {
             return None;
         }
 
-        let cache_key = format!("{:.2}_{:.2}", x, y);
+        let cache_key = format!("{x}_{y}_{power}");
         if let Some(cached) = self.predictions_cache.get(&cache_key) {
             return Some(cached.clone());
         }
@@ -226,7 +210,17 @@ impl TerrainPredictor {
 
         let predicted_z = weighted_z / total_weight;
         let confidence = (1.0 / (1.0 + min_distance)).min(1.0);
-        let error = min_distance * 0.1; // Rough estimate
+        // How much the samples behind the prediction disagree with it
+        let error = (self
+            .training_samples
+            .iter()
+            .map(|s| {
+                let distance = (s.location.0 - x).hypot(s.location.1 - y);
+                s.weight / distance.powf(power) * (s.elevation - predicted_z).powi(2)
+            })
+            .sum::<f32>()
+            / total_weight)
+            .sqrt();
 
         let prediction = ElevationPrediction::new(
             (x, y),
@@ -240,31 +234,29 @@ impl TerrainPredictor {
         Some(prediction)
     }
 
-    /// Predict using trained regression model
+    /// Predict from the fitted plane, fitting it first if samples were added since.
+    /// `None` when no plane can be fitted.
+    ///
+    /// The confidence is R² adjusted for the number of samples, and the error the standard
+    /// deviation of the residuals. Three samples always fit exactly, so they give a confidence
+    /// of 0 and an error of NaN.
     pub fn predict_regression(&mut self, x: f32, y: f32) -> Option<ElevationPrediction> {
-        if self.training_samples.is_empty() {
+        if !self.trained && !self.train_linear() {
             return None;
         }
-
-        let cache_key = format!("{:.2}_{:.2}", x, y);
-        if let Some(cached) = self.predictions_cache.get(&cache_key) {
-            return Some(cached.clone());
-        }
-
-        let predicted_z = self.coefficients.predict(x, y);
-        let confidence = self.coefficients.r_squared.max(0.3); // Min 0.3
-        let error = (1.0 - confidence) * 10.0; // Scale error inversely to R²
-
-        let prediction = ElevationPrediction::new(
+        let n = self.training_samples.len() as f32;
+        let confidence = if n > 3.0 {
+            1.0 - (1.0 - self.coefficients.r_squared) * (n - 1.0) / (n - 3.0)
+        } else {
+            0.0
+        };
+        Some(ElevationPrediction::new(
             (x, y),
-            predicted_z,
+            self.coefficients.predict(x, y),
             confidence,
-            error,
+            self.residual_std,
             "Linear Regression",
-        );
-
-        self.predictions_cache.insert(cache_key, prediction.clone());
-        Some(prediction)
+        ))
     }
 
     /// Get predictor statistics
@@ -363,5 +355,32 @@ mod tests {
 
         let stats = predictor.statistics();
         assert_eq!(stats.training_samples, 1);
+    }
+
+    #[test]
+    fn test_regression_recovers_a_tilted_plane() {
+        let mut predictor = TerrainPredictor::default();
+        // x and y correlated, weights uneven
+        for (x, y, weight) in [(0.0, 0.0, 1.0), (1.0, 1.0, 2.0), (2.0, 1.0, 0.5), (3.0, 4.0, 3.0)] {
+            assert!(predictor.predict_regression(5.0, 7.0).is_none() || predictor.training_samples.len() >= 3);
+            predictor.add_sample(TrainingSample {
+                location: (x, y),
+                elevation: 10.0 + 2.0 * x - 3.0 * y,
+                weight,
+            });
+        }
+        let prediction = predictor.predict_regression(5.0, 7.0).unwrap();
+        assert!((prediction.predicted_elevation - -1.0).abs() < 1e-3);
+        assert!(prediction.confidence > 0.999 && prediction.error_estimate < 1e-3);
+    }
+
+    #[test]
+    fn test_regression_refuses_samples_on_one_line() {
+        let mut predictor = TerrainPredictor::default();
+        for i in 0..5 {
+            let x = i as f32;
+            predictor.add_sample(TrainingSample { location: (x, 2.0 * x), elevation: x, weight: 1.0 });
+        }
+        assert!(predictor.predict_regression(1.0, 1.0).is_none());
     }
 }

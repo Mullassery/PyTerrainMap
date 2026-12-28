@@ -143,7 +143,7 @@ mod gaussian_splatting_integration_tests {
         // Same pallet, moved 1 meter
         let obs2 = ObjectObservation {
             object_class: ObjectClass::Pallet,
-            position: [10.6, 20.0, 0.0],  // Moved > 0.5m threshold
+            position: [10.0 + 1.0 / 111_195.0, 20.0, 0.0],
             covariance: GaussianCovariance::isotropic(0.5),
             timestamp: Utc::now().timestamp_micros(),
             confidence: 0.9,

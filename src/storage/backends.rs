@@ -137,6 +137,20 @@ pub struct AggregationQuery {
     pub group_by: Vec<String>,
 }
 
+impl AggregationQuery {
+    /// An error unless this asks for a plain count, which is all the backends compute.
+    pub(crate) fn only_count(&self, backend: &str) -> BackendResult<()> {
+        if matches!(self.operation, AggregationOp::Count) && self.group_by.is_empty() {
+            return Ok(());
+        }
+        Err(BackendError {
+            backend: backend.to_string(),
+            operation: "aggregate".to_string(),
+            message: format!("only an ungrouped Count is supported, not {:?}", self.operation),
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AggregationResult {
     pub value: f64,
@@ -373,19 +387,23 @@ impl StorageBackend for InMemoryBackend {
         &self,
         observation: &StorageObservation,
     ) -> BackendResult<ObservationId> {
-        self.observations.write().push(observation.clone());
-        Ok(ObservationId(uuid::Uuid::new_v4().to_string()))
+        let mut observation = observation.clone();
+        if observation.id.is_empty() {
+            observation.id = uuid::Uuid::new_v4().to_string();
+        }
+        let id = ObservationId(observation.id.clone());
+        self.observations.write().push(observation);
+        Ok(id)
     }
 
     async fn insert_batch(
         &self,
         observations: Vec<StorageObservation>,
     ) -> BackendResult<Vec<ObservationId>> {
-        let ids: Vec<_> = observations
-            .iter()
-            .map(|_| ObservationId(uuid::Uuid::new_v4().to_string()))
-            .collect();
-        self.observations.write().extend(observations);
+        let mut ids = Vec::with_capacity(observations.len());
+        for observation in &observations {
+            ids.push(self.insert_observation(observation).await?);
+        }
         Ok(ids)
     }
 
@@ -413,20 +431,26 @@ impl StorageBackend for InMemoryBackend {
 
     async fn get_by_id(
         &self,
-        _id: &ObservationId,
+        id: &ObservationId,
     ) -> BackendResult<Option<StorageObservation>> {
-        Ok(None)
+        Ok(self.observations.read().iter().find(|o| o.id == id.0).cloned())
     }
 
     async fn aggregate(
         &self,
         query: &AggregationQuery,
     ) -> BackendResult<AggregationResult> {
+        query.only_count("memory")?;
         let observations = self.observations.read();
         let count: usize = observations
             .iter()
             .filter(|o| {
-                o.timestamp >= query.time_range.start_us && o.timestamp <= query.time_range.end_us
+                o.timestamp >= query.time_range.start_us
+                    && o.timestamp <= query.time_range.end_us
+                    && query.region.as_ref().is_none_or(|r| {
+                        (r.south..=r.north).contains(&o.location_lat)
+                            && (r.west..=r.east).contains(&o.location_lon)
+                    })
             })
             .count();
 
@@ -500,5 +524,24 @@ mod tests {
         assert_eq!(policy.hot_retention_days, 1);
         assert_eq!(policy.warm_retention_days, 90);
         assert_eq!(policy.cold_retention_days, 365);
+    }
+
+    #[tokio::test]
+    async fn test_in_memory_backend_finds_and_counts_what_was_stored() {
+        let backend = InMemoryBackend::new();
+        let at = |lat| StorageObservation { location_lat: lat, timestamp: 5, ..Default::default() };
+        let ids = backend.insert_batch(vec![at(1.0), at(2.0)]).await.unwrap();
+        let found = backend.get_by_id(&ids[1]).await.unwrap().unwrap();
+        assert_eq!(found.location_lat, 2.0);
+
+        let mut query = AggregationQuery {
+            operation: AggregationOp::Count,
+            time_range: TimeRange { start_us: 0, end_us: 10 },
+            region: Some(Region { north: 1.5, south: 0.0, east: 1.0, west: -1.0 }),
+            group_by: vec![],
+        };
+        assert_eq!(backend.aggregate(&query).await.unwrap().count, 1);
+        query.operation = AggregationOp::Sum(0);
+        assert!(backend.aggregate(&query).await.is_err());
     }
 }

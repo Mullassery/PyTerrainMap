@@ -16,7 +16,7 @@ pub enum ObjectClass {
 }
 
 impl ObjectClass {
-    pub fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             ObjectClass::Pallet => "Pallet",
             ObjectClass::Box => "Box",

@@ -214,7 +214,7 @@ impl KMLExporter {
       </Point>
     </Placemark>
 "#,
-            obs.robot_id,
+            xml_escape(&obs.robot_id),
             sensor_name,
             description,
             format_timestamp_iso(obs.timestamp),
@@ -226,58 +226,28 @@ impl KMLExporter {
     }
 }
 
-/// Shapefile export skeleton (requires external library)
-pub struct ShapefileExporter;
-
-impl ShapefileExporter {
-    /// Shapefile export requires external dependency
-    /// This is a placeholder for future implementation with shapefile crate
-    pub fn export_observations(_observations: &[&Observation]) -> Result<String, String> {
-        Err("Shapefile export requires external 'shapefile' crate dependency".to_string())
-    }
-}
-
-/// 3D Tiles exporter skeleton
-pub struct ThreeDTilesExporter;
-
-impl ThreeDTilesExporter {
-    /// 3D Tiles export for Cesium web viewer
-    /// Skeleton implementation - requires point cloud to 3D tiles conversion
-    pub fn export_tileset(observations: &[&Observation]) -> serde_json::Value {
-        serde_json::json!({
-            "asset": {
-                "version": "1.0",
-                "tilesetVersion": "1.0.0"
-            },
-            "geometricError": 100.0,
-            "root": {
-                "boundingVolume": {
-                    "sphere": [0, 0, 0, 1000.0]
-                },
-                "geometricError": 50.0,
-                "refine": "ADD",
-                "children": [],
-                "metadata": {
-                    "observation_count": observations.len()
-                }
-            }
-        })
-    }
-}
-
 /// OBJ format exporter for 3D mesh visualization
 pub struct OBJExporter;
 
 impl OBJExporter {
-    /// Export observations as OBJ point cloud
+    /// Export observations as OBJ point cloud: metres east, north and up of the first
+    /// observation, which the header names. An observation without elevation is put at 0.
     pub fn export_observations(observations: &[&Observation]) -> String {
         let mut obj = String::from("# PyTerrainMap Point Cloud Export\n");
         obj.push_str(&format!("# {} observations\n", observations.len()));
-        obj.push_str("# Format: vertex (v) x y z\n\n");
+        let origin = observations.first().map_or([0.0; 3], |o| {
+            [o.location.lat, o.location.lon, o.elevation_asl.unwrap_or(0.0) as f64]
+        });
+        obj.push_str(&format!("# Origin: lat {} lon {} elevation {} m\n", origin[0], origin[1], origin[2]));
+        obj.push_str("# Format: vertex (v) east north up, in metres\n\n");
 
         for obs in observations {
             let z = obs.elevation_asl.unwrap_or(0.0);
-            obj.push_str(&format!("v {} {} {}\n", obs.location.lat, obs.location.lon, z));
+            let [north, east, up] = crate::gaussian_splatting::core::offset_m(
+                origin,
+                [obs.location.lat, obs.location.lon, z as f64],
+            );
+            obj.push_str(&format!("v {east:.3} {north:.3} {up:.3}\n"));
         }
 
         obj
@@ -321,16 +291,18 @@ impl SpatialExporter {
             ExportFormat::KML => Ok(KMLExporter::export_observations(observations)),
             ExportFormat::WKT => Ok(WKTExporter::export_observations(observations)),
             ExportFormat::OBJ => Ok(OBJExporter::export_observations(observations)),
-            ExportFormat::Shapefile => ShapefileExporter::export_observations(observations),
-            ExportFormat::ThreeDTiles => {
-                Ok(serde_json::to_string_pretty(
-                    &ThreeDTilesExporter::export_tileset(observations),
-                )
-                .unwrap_or_default())
-            }
-            ExportFormat::GeoTIFF => Err("GeoTIFF export requires external 'gdal' binding".to_string()),
+            ExportFormat::Shapefile => Err("Shapefile export is not supported".to_string()),
+            ExportFormat::ThreeDTiles => Err(
+                "3D Tiles need a folder of files, not one text: use the cesium.export_tileset operation"
+                    .to_string(),
+            ),
+            ExportFormat::GeoTIFF => Err("GeoTIFF export is not supported".to_string()),
         }
     }
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// Convert microsecond timestamp to ISO 8601 format
@@ -506,7 +478,8 @@ mod tests {
         );
 
         let obj = OBJExporter::export_observations(&[&obs]);
-        assert!(obj.contains("v 40.7128 -74.006 100"));
+        assert!(obj.contains("# Origin: lat 40.7128 lon -74.006 elevation 100 m"));
+        assert!(obj.contains("v 0.000 0.000 0.000"));
         assert!(obj.contains("# PyTerrainMap Point Cloud Export"));
     }
 
@@ -591,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn test_3dtiles_export() {
+    fn test_3dtiles_not_implemented() {
         let obs = create_test_observation(
             40.7128,
             -74.0060,
@@ -600,10 +573,7 @@ mod tests {
         );
 
         let result = SpatialExporter::export(&[&obs], ExportFormat::ThreeDTiles);
-        assert!(result.is_ok());
-        let json_str = result.unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
-        assert_eq!(parsed["asset"]["version"], "1.0");
+        assert!(result.is_err());
     }
 
     #[test]
@@ -617,7 +587,7 @@ mod tests {
 
         let result = SpatialExporter::export(&[&obs], ExportFormat::Shapefile);
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("shapefile"));
+        assert!(result.unwrap_err().contains("not supported"));
     }
 
     #[test]
@@ -631,6 +601,6 @@ mod tests {
 
         let result = SpatialExporter::export(&[&obs], ExportFormat::GeoTIFF);
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("gdal"));
+        assert!(result.unwrap_err().contains("not supported"));
     }
 }

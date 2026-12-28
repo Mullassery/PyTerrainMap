@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `observations_from_dataset` and `observations_from_tracks` put PyRoboFrames datasets and
+  PyRoboVision tracks on the map. `export_regions` writes confidence, age and conflicts per H3
+  cell for PyRoboStudio.
+- `h3_cell`, and `define_region` on the Gaussian cache manager.
+- `fuse_observations` returns `consensus_value` and `contributing_robots`, as its docs said.
+
+### Changed
+- `query_by_sensor` takes the `TerrainMap` to search as its first argument. It used to return
+  nothing, whatever you asked.
+- `assess_mobility` and `is_accessible` raise `ValueError` for an unknown robot type instead of
+  calling the ground passable.
+- Shapefile and 3D Tiles are errors in the spatial exporter: it wrote files that were not in
+  those formats. The point-cloud 3D Tiles export of `run_op` is not affected.
+
+### Removed
+- Prediction methods and a conflict policy that had a name but no implementation: polynomial,
+  kriging, neural network, majority vote.
+
+### Fixed
+- Results that were made up are now computed: Gaussian region summaries, facts and context,
+  coverage area, H3 cells and their neighbours, passage costs, hypotheses, fleet change detection.
+- Gaussian positions in degrees were compared as if they were metres, so observations 100 km
+  apart could merge. Distances are now in metres.
+- Linear prediction weights, decay applied twice, dropped late data in parallel runs, camera
+  detections ignored by the HTTP API, federation that only pretended to replicate, and
+  PostgreSQL lookup by id.
+
 ## [1.12.0] - 2026-12-07
 
 ### Added (robotics ecosystem)

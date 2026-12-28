@@ -303,8 +303,8 @@ class TestChangeEvents:
         events1 = store.ingest_object_observation("bot_01", [obs1])
         assert events1[0].event_type == "ObjectAppeared"
 
-        # Second observation: moved
-        obs2 = PyObjectObservation("Pallet", 10.6, 20.0, 0.0, now + 1000, 0.9)
+        # Second observation: moved 1 m north (positions are in degrees)
+        obs2 = PyObjectObservation("Pallet", 10.0 + 1 / 111_195, 20.0, 0.0, now + 1000, 0.9)
         events2 = store.ingest_object_observation("bot_02", [obs2])
         assert len(events2) > 0
         # Should detect movement (>0.5m threshold for Pallet)

@@ -312,21 +312,21 @@ impl TrajectoryPredictor {
         // Weight: mission > behavior > linear
         if !mission.is_empty() {
             result.push(WaypointPrediction {
-                probability: 0.6,
+                probability: 0.6 * mission[0].probability,
                 ..mission[0].clone()
             });
         }
 
         if !behavior.is_empty() {
             result.push(WaypointPrediction {
-                probability: 0.3,
+                probability: 0.3 * behavior[0].probability,
                 ..behavior[0].clone()
             });
         }
 
         if !linear.is_empty() {
             result.push(WaypointPrediction {
-                probability: 0.1,
+                probability: 0.1 * linear[0].probability,
                 ..linear[0].clone()
             });
         }
@@ -336,7 +336,7 @@ impl TrajectoryPredictor {
 
     fn calculate_confidence(&self, waypoints: &[WaypointPrediction], _history: &BehaviorHistory) -> f32 {
         if waypoints.is_empty() {
-            0.3
+            0.0
         } else {
             waypoints.iter().map(|w| w.probability).sum::<f32>() / waypoints.len() as f32
         }
@@ -391,6 +391,7 @@ impl IntentInferrer for DefaultIntentInferrer {
         _behavior_history: &BehaviorHistory,
         _env_context: &EnvironmentalContext,
     ) -> InferredIntent {
+        let next = state.mission_objective.as_ref().and_then(|m| m.remaining_waypoints().first().cloned());
         let (primary_objective, next_waypoint) = if let Some(mission) = &state.mission_objective {
             if let Some(wp) = mission.remaining_waypoints().first() {
                 (
@@ -410,11 +411,32 @@ impl IntentInferrer for DefaultIntentInferrer {
 
         InferredIntent {
             primary_objective,
-            immediate_action: "move forward".to_string(),
+            immediate_action: immediate_action(state, next_waypoint).to_string(),
             next_waypoint,
             estimated_distance,
-            confidence: 0.8,
+            // With no waypoint to go by, "explore" is a guess
+            confidence: next.map_or(0.0, |wp| wp.confidence * state.confidence),
         }
+    }
+}
+
+/// What the agent does now: turn when the waypoint is more than 20 degrees off its heading.
+fn immediate_action(state: &DecisionState, waypoint: Option<GeoPoint>) -> &'static str {
+    if let Some(wp) = waypoint {
+        let north = wp.lat - state.current_location.lat;
+        let east = (wp.lon - state.current_location.lon) * state.current_location.lat.to_radians().cos();
+        let bearing = east.atan2(north).to_degrees();
+        let turn = (bearing - state.current_heading as f64 + 540.0).rem_euclid(360.0) - 180.0;
+        if turn > 20.0 {
+            return "turn right";
+        } else if turn < -20.0 {
+            return "turn left";
+        }
+    }
+    if state.velocity.abs() < 0.05 {
+        "stay in place"
+    } else {
+        "move forward"
     }
 }
 
@@ -688,7 +710,12 @@ mod tests {
         let inferrer = DefaultIntentInferrer;
         let intent = inferrer.infer_intent(&state, &history, &env);
 
-        assert!(intent.confidence > 0.0);
+        assert_eq!(intent.immediate_action, "move forward");
+        assert_eq!(intent.confidence, 0.0, "nothing says where it is going");
+        let stopped = DecisionState { velocity: 0.0, ..state };
+        assert_eq!(immediate_action(&stopped, None), "stay in place");
+        assert_eq!(immediate_action(&stopped, Some(GeoPoint::new(0.0, 1.0))), "turn right");
+        assert_eq!(immediate_action(&stopped, Some(GeoPoint::new(0.0, -1.0))), "turn left");
     }
 
     #[test]

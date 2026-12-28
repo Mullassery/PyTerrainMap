@@ -58,15 +58,17 @@ Alpha (Development Status 3), version **1.12.0**. The append-only store, H3/temp
 
 | Area | Tested | How | Not tested |
 |---|---|---|---|
-| Storing observations, search, fading | **Well** | 850 Rust tests, and Python tests | Very large maps |
+| Storing observations, search, fading | **Well** | 866 Rust tests, and Python tests | Very large maps |
+| PyRoboFrames and PyRoboVision files in, PyRoboStudio file out | **Well** | Python tests, and real files from each package in the stack's hand-off check | A recording from a real robot |
 | HTTP and HTTPS server | **Well** | Real requests | Many robots at once |
 | ROS 2 sensors | **Partly** | Messages made by the tests | A real robot |
 | Terrain height and weather | **Partly** | The calculations only | The live services: that test is always skipped |
-| SyncFleet and StatGuardian | **Partly** | A small part of the code | Not connected: call it yourself |
+| SyncFleet | **Partly** | The hand-off check writes to a real node | Several robots syncing |
+| StatGuardian | **Partly** | A small part of the code | Not connected: call it yourself |
 | PostgreSQL | **No** | One test, which is always skipped | Saving and reading back |
 | S3, Google and Azure storage | **No** | No test | No known gap |
 
-Last checked: 2026-12-23.
+Last checked: 2026-12-28.
 
 ## Installation
 

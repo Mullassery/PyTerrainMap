@@ -4,7 +4,7 @@
 //! and fleet coordination.
 
 use serde::{Deserialize, Serialize};
-use crate::types::{Observation, GeoPoint, SensorType, SensorValue};
+use crate::types::{Observation, GeoPoint, ObjectDetection, SensorType, SensorValue};
 
 /// API error response
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -110,6 +110,18 @@ impl SubmitObservationRequest {
         Ok(obs)
     }
 
+    fn distance_cm(value: &serde_json::Value) -> ApiResult<u16> {
+        value
+            .as_u64()
+            .and_then(|cm| u16::try_from(cm).ok())
+            .ok_or_else(|| {
+                ApiError::invalid_request(&format!(
+                    "Distances are whole centimetres from 0 to {}, got {value}",
+                    u16::MAX
+                ))
+            })
+    }
+
     fn parse_sensor_value(sensor: SensorType, value: &serde_json::Value) -> ApiResult<SensorValue> {
         match sensor {
             SensorType::Thermal => {
@@ -127,21 +139,33 @@ impl SubmitObservationRequest {
                     .and_then(|v| v.as_array())
                     .ok_or_else(|| ApiError::invalid_request("Missing distances_cm array"))?
                     .iter()
-                    .filter_map(|v| v.as_u64())
-                    .map(|v| v as u16)
-                    .collect();
+                    .map(Self::distance_cm)
+                    .collect::<ApiResult<_>>()?;
                 Ok(SensorValue::LiDAR { distances_cm: distances })
             }
             SensorType::Ultrasonic => {
                 let distance = value
                     .get("distance_cm")
-                    .and_then(|v| v.as_u64())
-                    .ok_or_else(|| ApiError::invalid_request("Missing distance_cm"))?
-                    as u16;
+                    .ok_or_else(|| ApiError::invalid_request("Missing distance_cm"))
+                    .and_then(Self::distance_cm)?;
                 Ok(SensorValue::Ultrasonic { distance_cm: distance })
             }
             SensorType::Camera => {
-                Ok(SensorValue::Camera { detections: vec![] }) // TODO: parse detections
+                let detections = value
+                    .get("detections")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| ApiError::invalid_request("Missing detections array"))?
+                    .iter()
+                    .map(|item| {
+                        let detection: ObjectDetection = serde_json::from_value(item.clone())
+                            .map_err(|e| ApiError::invalid_request(&format!("Invalid detection: {e}")))?;
+                        if !(0.0..=1.0).contains(&detection.confidence) {
+                            return Err(ApiError::invalid_request("Detection confidence must be 0.0-1.0"));
+                        }
+                        Ok(detection)
+                    })
+                    .collect::<ApiResult<_>>()?;
+                Ok(SensorValue::Camera { detections })
             }
             SensorType::Movement => {
                 let velocity = value
