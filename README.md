@@ -50,7 +50,7 @@ PyTerrainMap is an append-only observation store for multi-robot terrain data (`
 
 ## Project status
 
-Alpha (Development Status 3), version **1.12.0**. The append-only store, H3/temporal indexing, HTTP/HTTPS server, PostgreSQL persistence, and terrain-slope intelligence are implemented and tested. The Rust core is now **`cargo clippy --release -- -D warnings` clean (0 warnings)** and the Rust lib suite passes (**845 passed, 2 ignored**) with `PYO3_PYTHON=<python3.10+> cargo test --release --no-default-features --features database --lib`; the remaining dead-code fields have been wired into real behavior (temporal decay application, cache update policy, scheduler temporal-correction queue, fleet conflict resolution, predictive-caching learning rates, Postgres table name, federated query accessors). PyPI publishes **macOS arm64** wheels; CI builds and smoke-tests Linux x86_64/aarch64 and Windows x86_64 wheels as artifacts, but those are not yet published to PyPI. Other platforms build from the source distribution with a Rust toolchain. See [docs/DATA_INTEGRITY.md](docs/DATA_INTEGRITY.md) and `docs/` for details.
+Alpha (Development Status 3), version **2.1.0**. The append-only store, H3/temporal indexing, HTTP/HTTPS server, PostgreSQL persistence, and terrain-slope intelligence are implemented and tested. The Rust core is now **`cargo clippy --release -- -D warnings` clean (0 warnings)** and the Rust lib suite passes (**863 passed, 2 ignored**) with `PYO3_PYTHON=<python3.10+> cargo test --release --no-default-features --features database --lib`; the remaining dead-code fields have been wired into real behavior (temporal decay application, cache update policy, scheduler temporal-correction queue, fleet conflict resolution, predictive-caching learning rates, Postgres table name, federated query accessors). From 2.1.0, PyPI has wheels for macOS (Apple Silicon and Intel), Linux (x86_64 and aarch64) and Windows (x86_64); 1.11.0 and earlier have macOS arm64 only. Other platforms build from the source distribution with a Rust toolchain. See [docs/DATA_INTEGRITY.md](docs/DATA_INTEGRITY.md) and `docs/` for details.
 
 ## What is tested
 
@@ -68,7 +68,7 @@ Alpha (Development Status 3), version **1.12.0**. The append-only store, H3/temp
 | PostgreSQL | **No** | One test, which is always skipped | Saving and reading back |
 | S3, Google and Azure storage | **No** | No test | No known gap |
 
-Last checked: 2026-12-28.
+Last checked: 2026-12-30.
 
 ## Installation
 
@@ -81,7 +81,7 @@ uv pip install pyterrainmap
 python -c "import pyterrain_map; print(pyterrain_map.__version__)"
 ```
 
-Requires Python 3.10+. PyPI wheels are macOS arm64 only; Linux/Windows wheels are CI artifacts today. On other platforms build from source:
+Requires Python 3.10+. From 2.1.0, `pip` installs a prebuilt wheel on macOS (Apple Silicon and Intel), Linux (x86_64 and aarch64) and Windows (x86_64). On other platforms build from source:
 
 ```bash
 git clone ../PyTerrainMap
@@ -206,7 +206,7 @@ result["changes_detected"], result["max_change_magnitude"], result["change_rate_
 ## Known issues and deferred work
 
 **Blocked / failed:**
-- Linux/Windows wheels; real SQLite/BigQuery backends.
+- Real SQLite/BigQuery backends.
 
 **Rejected / deferred:**
 - Full SLAM from scratch.

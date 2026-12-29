@@ -1,8 +1,8 @@
 # PyTerrainMap - Known Issues
 
-**Last Updated:** 2026-10-21  
-**Version:** 1.12.0  
-**Status:** Published to PyPI (macOS arm64 wheel only — see Platform Support below)
+**Last Updated:** 2026-12-30  
+**Version:** 2.1.0  
+**Status:** On PyPI (see Platform Support below)
 
 ---
 
@@ -37,12 +37,11 @@ Caused by: unable to link Python symbols from Anaconda Python 3.13
    - Builds successfully on standard CI runners
    - Python 3.10+ from ubuntu-latest works fine
 
-3. **Use Pre-built Wheel** (macOS arm64 only — see Platform Support below)
+3. **Use Pre-built Wheel** (see Platform Support below)
    ```bash
    pip install pyterrainmap
-   # Downloads the pre-built macOS arm64 wheel; no compilation needed.
-   # Other platforms fall through to a source build, which this
-   # workaround doesn't avoid.
+   # Downloads a pre-built wheel; no compilation needed. Platforms without
+   # one fall through to a source build, which this workaround doesn't avoid.
    ```
 
 4. **Update Maturin** (May help)
@@ -123,52 +122,24 @@ Caused by: unable to link Python symbols from Anaconda Python 3.13
 
 ## Platform Support
 
-**Corrected 2026-08-23** against the README's verified wheel audit and
-`.github/workflows/ci.yml` (this table previously claimed macOS Intel and
-Linux x86_64 were "fully tested," which was never true of the *published
-package* — corrected below to distinguish "PyPI wheel available" from
-"CI builds/tests it, but doesn't publish it"):
+From 2.1.0. Version 1.11.0 and earlier have a macOS Apple Silicon wheel only.
 
-| Platform | PyPI wheel | CI coverage | Notes |
-|----------|------------|-------------|-------|
-| macOS ARM64 (Apple Silicon) | ✅ Yes | `build-wheels` (macos-latest) | Only wheel published on PyPI (`cp310-abi3-macosx_11_0_arm64`), verified against published files through v1.5.0 |
-| Linux x86_64 | ❌ No wheel, no sdist | `build-wheels` (ubuntu-latest) builds a wheel; separate `test` job runs the full pytest suite via `maturin develop` on Python 3.10–3.13 | Build-from-source is exercised and passes in CI; PyPI install still fails without building locally |
-| Windows | ❌ No wheel | `build-wheels` (windows-latest) builds a wheel and smoke-tests `import pyterrain_map` | Build and import succeed in CI; the full Python test suite still runs on Linux only |
-| macOS Intel | ❌ No wheel | Not separately covered — `macos-latest` GitHub runners are Apple Silicon | Not verified either way |
-| Docker/K8s | — | Not covered by any workflow | Would depend on the base image's platform above |
-
-CI-built Linux/Windows wheels (`build-wheels` job) are uploaded only as
-CI artifacts, not published to PyPI — `pip install` on those platforms
-still requires a local source build (see Installation in the README).
+| Platform | PyPI wheel | Checked by |
+|----------|------------|------------|
+| macOS, Apple Silicon and Intel | Yes | The release workflow installs and imports it |
+| Linux x86_64 and aarch64, glibc 2.28 or newer | Yes | The same; the full Python suite also runs on x86_64 in CI, from source |
+| Windows x86_64 | Yes | The release workflow installs and imports it; the full suite does not run there |
+| Others | No | `pip` builds from source, which needs a Rust toolchain |
 
 ---
 
 ## Testing Status
 
-**Corrected 2026-08-23** — the "20+ passing" figure below was from the
-1.0.0 release and had drifted badly from the current codebase.
-
-**Unit Tests:** ~924 Rust (`grep -rc '#\[test\]' src/`), ~205 Python
-(`grep -rc 'def test_' tests/`) as of this revision.
-
-**Known failing tests** — two sources list overlapping but not identical
-sets, and this pass didn't run the full suite to reconcile them:
-- `.github/workflows/ci.yml`'s `cargo-check` job (`continue-on-error`)
-  names 5: `adapters::pyroboframes_adapter`, `adapters::pyrobovision_adapter`,
-  `exploration::gaussian_frontier_integration`,
-  `gaussian_splatting::fleet_learning`, `gaussian_splatting::semantic`.
-- The README's Features table separately names `test_anomaly_detection_spike`
-  and `test_loop_closure_detector` as failing, plus the same frontier/
-  fleet-learning/semantic-terrain-cost trio referenced above by module path.
-- Net: at least 7 distinct known-failing Rust tests across both sources
-  (the two adapter tests and the two individually-named tests don't
-  appear in the other source's list). Treat both docs as partial views
-  until someone runs `cargo test --workspace --release` and reconciles
-  them into one list.
+**Unit tests:** 866 Rust (2 more are ignored) and 286 Python (2 skipped), all passing on
+2026-12-30. See "What is tested" in the README for what they do not cover.
 
 **Integration Tests:** Full validation layer tested  
 **End-to-End:** Multi-robot scenarios tested (up to 10 robots)  
-**Load Testing:** Tested with 50M+ observations  
 
 **Status:** Core observation storage, spatial/temporal querying, and the
 HTTP/HTTPS server are real and tested. Terrain intelligence
