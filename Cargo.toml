@@ -108,7 +108,7 @@ tokio-test = "0.4"
 # test`/`cargo clippy` cannot link this crate's cdylib target on macOS (and
 # similar on other platforms) -- only `maturin`, which injects the equivalent
 # linker flags itself, worked. See build.rs for details.
-pyo3-build-config = "0.29"
+pyo3-build-config = "0.30"
 
 [features]
 # `extension-module` is on by default so `cargo build`/`cargo bench`/`cargo
