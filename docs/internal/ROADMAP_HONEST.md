@@ -163,7 +163,8 @@ the *design* intent, not just the arithmetic:
     across 5 isolated reruns before and after; full suite back to 927
     passed / 1 failed / 1 ignored.
 
-**Still open, for a follow-up session**: item 3 above (wire real
+**Closed since** (`test_score_frontier_with_high_uncertainty` passes as of 2026-12-27). At the
+time of this pass, still open: item 3 above (wire real
 traversability data into `score_frontier_with_gaussian`'s
 `terrain_difficulty` argument) is the only remaining known-failing test.
 Reconcile this list against `docs/KNOWN_ISSUES.md`'s Linux/CI-sourced
