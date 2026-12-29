@@ -3,6 +3,7 @@
 //! Uses hierarchical H3 spatial indexing to accelerate radius queries,
 //! range scans, and multi-resolution queries across the world model.
 
+use crate::gaussian_splatting::store::h3_cell;
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
@@ -12,11 +13,11 @@ use serde::{Deserialize, Serialize};
 pub struct H3Resolution(pub u8);
 
 impl H3Resolution {
-    /// Coarse resolution: 15km hexagons (for global queries)
+    /// Coarse resolution: ~180km cell edges (for global queries)
     pub const COARSE: H3Resolution = H3Resolution(2);
-    /// Medium resolution: ~1km hexagons (for regional queries)
+    /// Medium resolution: ~1.4km cell edges (for regional queries)
     pub const MEDIUM: H3Resolution = H3Resolution(7);
-    /// Fine resolution: ~100m hexagons (for local queries)
+    /// Fine resolution: ~76m cell edges (for local queries)
     pub const FINE: H3Resolution = H3Resolution(10);
 
     /// Estimate cell area in square kilometers
@@ -72,22 +73,20 @@ impl H3SpatialIndex {
         }
     }
 
-    /// Convert lat/lon/elevation to H3 cell ID at specified resolution
-    /// (In production, this would use the real h3o crate)
-    fn lat_lon_to_h3(&self, lat: f64, lon: f64, resolution: u8) -> u64 {
-        // Simplified hash-based approach for demo
-        // In production: use h3o::LatLng::new(lat, lon)?.to_cell(resolution)?
-        let lat_bits = ((lat + 90.0) * 1000.0) as u64;
-        let lon_bits = ((lon + 180.0) * 1000.0) as u64;
-        let res_bits = (resolution as u64) << 56;
-        res_bits | (lat_bits << 32) | lon_bits
+    /// Convert lat/lon to H3 cell ID at specified resolution
+    fn lat_lon_to_h3(&self, lat: f64, lon: f64, resolution: u8) -> Option<u64> {
+        h3_cell(lat, lon, resolution as i32).map(|cell| cell.0)
     }
 
-    /// Index a splat at all resolution levels
+    /// Index a splat at all resolution levels. Positions outside WGS84 are ignored.
     pub fn index_splat(&mut self, splat_id: &str, lat: f64, lon: f64) {
-        let coarse_cell = self.lat_lon_to_h3(lat, lon, H3Resolution::COARSE.0);
-        let medium_cell = self.lat_lon_to_h3(lat, lon, H3Resolution::MEDIUM.0);
-        let fine_cell = self.lat_lon_to_h3(lat, lon, H3Resolution::FINE.0);
+        let (Some(coarse_cell), Some(medium_cell), Some(fine_cell)) = (
+            self.lat_lon_to_h3(lat, lon, H3Resolution::COARSE.0),
+            self.lat_lon_to_h3(lat, lon, H3Resolution::MEDIUM.0),
+            self.lat_lon_to_h3(lat, lon, H3Resolution::FINE.0),
+        ) else {
+            return;
+        };
 
         self.index_coarse
             .entry(coarse_cell)
@@ -110,43 +109,33 @@ impl H3SpatialIndex {
         self.fine_cells = self.index_fine.len();
     }
 
-    /// Query splats in radius using H3 spatial index
+    /// Splats that may lie within `radius_m`, from the H3 cells around the point.
     ///
-    /// Strategy: Use medium resolution to find candidate cells, then filter
-    pub fn query_radius_candidates(
-        &self,
-        lat: f64,
-        lon: f64,
-        radius_m: f64,
-    ) -> Vec<String> {
-        // Choose resolution based on radius
-        let resolution = if radius_m > 10000.0 {
-            H3Resolution::COARSE
-        } else if radius_m > 1000.0 {
-            H3Resolution::MEDIUM
+    /// Never misses one inside the radius; may return some outside it, so filter by distance.
+    pub fn query_radius_candidates(&self, lat: f64, lon: f64, radius_m: f64) -> Vec<String> {
+        // (index, average cell edge in metres)
+        let (resolution, index, edge_m) = if radius_m > 10_000.0 {
+            (H3Resolution::COARSE, &self.index_coarse, 182_513.0)
+        } else if radius_m > 1_000.0 {
+            (H3Resolution::MEDIUM, &self.index_medium, 1_406.5)
         } else {
-            H3Resolution::FINE
+            (H3Resolution::FINE, &self.index_fine, 75.9)
+        };
+        let Some(center) = self.lat_lon_to_h3(lat, lon, resolution.0) else {
+            return Vec::new();
         };
 
-        // Get center cell
-        let center_cell = self.lat_lon_to_h3(lat, lon, resolution.0);
-
-        // Get candidates from index
-        let index = match resolution {
-            H3Resolution::COARSE => &self.index_coarse,
-            H3Resolution::MEDIUM => &self.index_medium,
-            _ => &self.index_fine,
-        };
-
-        // For simplicity, return all splats in center cell and neighboring cells
-        let mut candidates = Vec::new();
-
-        if let Some(splats) = index.get(&center_cell) {
-            candidates.extend(splats.clone());
+        // Each ring reaches at least 1.5 edges further. The smallest cells of a resolution
+        // have edges of about 0.6 times the average.
+        let rings = (radius_m / (1.5 * 0.6 * edge_m)).ceil() as i32 + 1;
+        let mut cells = vec![xs_h3::H3Index(0); xs_h3::max_grid_disk_size(rings).unwrap_or(0) as usize];
+        if cells.len() >= index.len().max(1) * 1000
+            || xs_h3::grid_disk(xs_h3::H3Index(center), rings, &mut cells).is_err()
+        {
+            return index.values().flatten().cloned().collect();
         }
-
-        // In production, would also query neighboring cells via h3o::Cell::neighbors()
-        candidates
+        cells.retain(|cell| cell.0 != 0);
+        cells.iter().filter_map(|cell| index.get(&cell.0)).flatten().cloned().collect()
     }
 
     /// Get statistics on index fragmentation
@@ -288,5 +277,29 @@ mod tests {
         index.clear();
         assert_eq!(index.total_indexed, 0);
         assert_eq!(index.coarse_cells, 0);
+    }
+
+    #[test]
+    fn test_radius_candidates_include_neighbouring_cells() {
+        let mut index = H3SpatialIndex::new();
+        let (lat, lon) = (40.7, -74.0);
+        let m_per_deg = 111_195.0;
+        for radius in [30.0, 400.0, 3_000.0, 50_000.0] {
+            for step in 0..12 {
+                let angle = step as f64 * std::f64::consts::TAU / 12.0;
+                let reach = 0.99 * radius;
+                index.index_splat(
+                    &format!("{radius}-{step}"),
+                    lat + reach * angle.cos() / m_per_deg,
+                    lon + reach * angle.sin() / (m_per_deg * f64::to_radians(lat).cos()),
+                );
+            }
+            let found = index.query_radius_candidates(lat, lon, radius);
+            for step in 0..12 {
+                assert!(found.contains(&format!("{radius}-{step}")), "{radius} {step}");
+            }
+        }
+        index.index_splat("far", -33.9, 151.2);
+        assert!(!index.query_radius_candidates(lat, lon, 400.0).contains(&"far".to_string()));
     }
 }

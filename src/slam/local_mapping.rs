@@ -116,6 +116,8 @@ pub struct LocalMapper {
     pub selector: KeyframeSelector,
     /// Active map points: ID -> (x, y, z)
     pub map_points: HashMap<u32, (f32, f32, f32)>,
+    /// How often each map point was observed
+    observations: HashMap<u32, u32>,
     /// Point ID counter
     next_point_id: u32,
     /// Local window size for optimization
@@ -129,6 +131,7 @@ impl LocalMapper {
         LocalMapper {
             selector: KeyframeSelector::new(),
             map_points: HashMap::new(),
+            observations: HashMap::new(),
             next_point_id: 0,
             local_window: 20,
             convergence_threshold: 1e-4,
@@ -144,45 +147,39 @@ impl LocalMapper {
     pub fn add_map_point(&mut self, position: (f32, f32, f32)) -> u32 {
         let point_id = self.next_point_id;
         self.map_points.insert(point_id, position);
+        self.observations.insert(point_id, 1);
         self.next_point_id += 1;
         point_id
     }
 
-    /// Local bundle adjustment (simplified Gauss-Newton)
+    /// Record that an existing map point was seen again. Returns false for an unknown id.
+    pub fn observe_map_point(&mut self, point_id: u32) -> bool {
+        self.observations.get_mut(&point_id).map(|n| *n += 1).is_some()
+    }
+
+    /// Measure how consistent the local map is with the keyframes' mean depths.
+    ///
+    /// It moves nothing, so `iterations` and `keyframes_optimized` are 0: bundle adjustment
+    /// needs to know which keyframe saw which point where, and that is not recorded here.
     pub fn optimize_local(&mut self) -> Result<OptimizationStats> {
         let local_keyframes = self.selector.get_local_keyframes(self.local_window);
         if local_keyframes.is_empty() {
             return Ok(OptimizationStats::default());
         }
 
-        let mut residual_norm = f32::INFINITY;
-        let mut iteration = 0;
-        const MAX_ITERATIONS: u32 = 4; // Limit for real-time performance
-
-        while iteration < MAX_ITERATIONS && residual_norm > self.convergence_threshold {
-            // Compute residuals (simplified: depth consistency)
-            let mut total_residual = 0.0;
-            for keyframe in &local_keyframes {
-                // Residual: difference between observed and expected depth
-                for point_pos in self.map_points.values() {
-                    let dx = point_pos.0 - keyframe.position.0;
-                    let dy = point_pos.1 - keyframe.position.1;
-                    let dz = point_pos.2 - keyframe.position.2;
-                    let expected_depth = (dx * dx + dy * dy + dz * dz).sqrt();
-                    let observed_depth = keyframe.mean_depth;
-                    let residual = (expected_depth - observed_depth).abs();
-                    total_residual += residual * residual;
-                }
+        let mut total_residual = 0.0;
+        for keyframe in &local_keyframes {
+            let (kx, ky, kz) = keyframe.position;
+            for (x, y, z) in self.map_points.values() {
+                let depth = ((x - kx).powi(2) + (y - ky).powi(2) + (z - kz).powi(2)).sqrt();
+                total_residual += (depth - keyframe.mean_depth).powi(2);
             }
-
-            residual_norm = (total_residual / (local_keyframes.len() as f32)).sqrt();
-            iteration += 1;
         }
 
         Ok(OptimizationStats {
-            iterations: iteration,
-            residual_norm,
-            keyframes_optimized: local_keyframes.len() as u32,
+            iterations: 0,
+            residual_norm: (total_residual / (local_keyframes.len() as f32)).sqrt(),
+            keyframes_optimized: 0,
         })
     }
 
@@ -196,15 +193,10 @@ impl LocalMapper {
         self.map_points.len()
     }
 
-    /// Clear old map points (for memory management)
-    pub fn prune_map_points(&mut self, _min_observations: u32) {
-        // Remove points with too few observations (simplified: random pruning for demo)
-        if self.map_points.len() > 10000 {
-            let keys: Vec<_> = self.map_points.keys().copied().collect();
-            for key in keys.iter().step_by(2) {
-                self.map_points.remove(key);
-            }
-        }
+    /// Remove map points observed fewer than `min_observations` times
+    pub fn prune_map_points(&mut self, min_observations: u32) {
+        self.observations.retain(|_, n| *n >= min_observations);
+        self.map_points.retain(|id, _| self.observations.contains_key(id));
     }
 }
 
@@ -243,7 +235,6 @@ fn quaternion_distance(q1: (f32, f32, f32, f32), q2: (f32, f32, f32, f32)) -> f3
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f32::consts::PI;
 
     #[test]
     fn test_keyframe_creation() {
@@ -283,5 +274,16 @@ mod tests {
         let q_identity = (0.0, 0.0, 0.0, 1.0);
         let dist = quaternion_distance(q_identity, q_identity);
         assert!(dist < 1e-5);
+    }
+
+    #[test]
+    fn test_prune_keeps_what_was_seen_often_enough() {
+        let mut mapper = LocalMapper::new();
+        let once = mapper.add_map_point((0.0, 0.0, 1.0));
+        let twice = mapper.add_map_point((0.0, 0.0, 2.0));
+        assert!(mapper.observe_map_point(twice));
+        mapper.prune_map_points(2);
+        assert!(mapper.get_map_point(once).is_none() && mapper.get_map_point(twice).is_some());
+        assert!(!mapper.observe_map_point(once));
     }
 }

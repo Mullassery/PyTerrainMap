@@ -1,4 +1,5 @@
-use crate::gaussian_splatting::core::GaussianCovariance;
+use crate::gaussian_splatting::core::{offset_m, GaussianCovariance};
+use crate::gaussian_splatting::store::h3_cell;
 use crate::gaussian_splatting::objects::{DynamicObjectSplat, ObjectClass};
 use crate::gaussian_splatting::change_events::{ChangeEvent, ChangeEventLog, ChangeEventType};
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,30 @@ pub struct FleetLearningEngine {
     pub change_log: ChangeEventLog,
     /// Dynamics profiles for different regions
     pub area_profiles: HashMap<String, AreaDynamicsProfile>,
+    /// What each region's profile is computed from
+    area_history: HashMap<String, AreaHistory>,
+}
+
+/// Changes and objects seen in one region since it was first observed
+#[derive(Default)]
+struct AreaHistory {
+    first_seen_us: i64,
+    changes: u32,
+    sightings: HashMap<&'static str, u32>,
+}
+
+/// An object seen again further away than this is treated as another object.
+const MAX_REIDENTIFY_M: f64 = 50.0;
+
+/// How fast an object of this class can plausibly be moving, for deciding whether a sighting
+/// is the same object. An assumption, not a measurement.
+fn max_speed_m_s(class: ObjectClass) -> f64 {
+    match class {
+        ObjectClass::Person | ObjectClass::Cart | ObjectClass::Pallet => 2.0,
+        ObjectClass::Forklift => 5.0,
+        ObjectClass::Shelf => 0.0,
+        _ => 1.0,
+    }
 }
 
 impl FleetLearningEngine {
@@ -65,6 +90,7 @@ impl FleetLearningEngine {
             object_store: HashMap::new(),
             change_log: ChangeEventLog::new(10_000),
             area_profiles: HashMap::new(),
+            area_history: HashMap::new(),
         }
     }
 
@@ -83,9 +109,9 @@ impl FleetLearningEngine {
         observations: Vec<ObjectObservation>,
     ) -> Vec<ChangeEvent> {
         let mut events = Vec::new();
-        let first_obs_pos = observations.first().map(|o| o.position);
 
         for obs in observations {
+            let events_before = events.len();
             let class = obs.object_class;
             let movement_threshold = match class {
                 ObjectClass::Person => 0.0,      // People: even tiny movement counts
@@ -94,23 +120,23 @@ impl FleetLearningEngine {
                 _ => 1.0,                         // Others: 1m
             };
 
-            // Find nearby splat of same class
-            let mut found_splat = None;
-            for (id, splat) in &self.object_store {
-                if splat.object_class == class {
-                    let dist = [
-                        (splat.position[0] - obs.position[0]) as f32,
-                        (splat.position[1] - obs.position[1]) as f32,
-                        (splat.position[2] - obs.position[2]) as f32,
-                    ];
-                    let _d_sq = dist[0] * dist[0] + dist[1] * dist[1] + dist[2] * dist[2];
-                    // Within 3σ of covariance
-                    if obs.covariance.mahalanobis_sq(dist) <= 9.0 {
-                        found_splat = Some(*id);
-                        break;
-                    }
-                }
-            }
+            // The nearest known object of this class that this could be: within 3σ, or
+            // as far as it can have travelled since it was last seen
+            let elapsed_s = |last_seen: i64| ((obs.timestamp - last_seen) as f64 / 1e6).max(0.0);
+            let found_splat = self
+                .object_store
+                .values()
+                .filter(|splat| splat.object_class == class)
+                .filter_map(|splat| {
+                    let delta = offset_m(splat.position, obs.position);
+                    let distance = delta.iter().map(|d| d * d).sum::<f64>().sqrt();
+                    let reach = max_speed_m_s(class) * elapsed_s(splat.last_seen);
+                    let same = obs.covariance.mahalanobis_sq(delta.map(|d| d as f32)) <= 9.0
+                        || distance <= reach.min(MAX_REIDENTIFY_M);
+                    same.then_some((distance, splat.id))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, id)| id);
 
             match found_splat {
                 Some(splat_id) => {
@@ -119,15 +145,8 @@ impl FleetLearningEngine {
                         let old_pos = splat.position;
 
                         // Check for movement
-                        let move_dist = [
-                            (obs.position[0] - old_pos[0]) as f32,
-                            (obs.position[1] - old_pos[1]) as f32,
-                            (obs.position[2] - old_pos[2]) as f32,
-                        ];
-                        let move_len = (move_dist[0] * move_dist[0]
-                            + move_dist[1] * move_dist[1]
-                            + move_dist[2] * move_dist[2])
-                        .sqrt();
+                        let delta = offset_m(old_pos, obs.position);
+                        let move_len = delta.iter().map(|d| d * d).sum::<f64>().sqrt() as f32;
 
                         if move_len > movement_threshold {
                             // Object moved: emit event
@@ -175,16 +194,14 @@ impl FleetLearningEngine {
                     events.push(evt);
                 }
             }
+
+            let changes = (events.len() - events_before) as u32;
+            self.update_area_profile(obs.position, class, obs.timestamp, changes);
         }
 
         // Record all events
         for evt in &events {
             self.change_log.record(evt.clone());
-        }
-
-        // Update area profiles based on observations
-        if let Some(pos) = first_obs_pos {
-            self.update_area_profile(pos, &events);
         }
 
         events
@@ -264,13 +281,45 @@ impl FleetLearningEngine {
             .collect()
     }
 
-    /// Update area dynamics profile after ingesting observations
-    fn update_area_profile(&mut self, _pos: [f64; 3], _events: &[ChangeEvent]) {
-        // In a full implementation, this would:
-        // 1. Compute region key from position (e.g., H3 cell)
-        // 2. Update change_rate_per_hour based on recent events
-        // 3. Track typical object classes and frequencies
-        // Simplified for now.
+    /// Update the dynamics profile of the H3 cell (resolution 9, about 350 m across) an
+    /// object was seen in. The key of `area_profiles` is the cell id in hexadecimal.
+    ///
+    /// The change rate is averaged over the time since the first sighting there, counting at
+    /// least one hour so that the first few changes are not reported as a huge rate.
+    fn update_area_profile(
+        &mut self,
+        pos: [f64; 3],
+        class: ObjectClass,
+        timestamp_us: i64,
+        changes: u32,
+    ) {
+        let Some(cell) = h3_cell(pos[0], pos[1], 9) else {
+            return;
+        };
+        let key = format!("{:x}", cell.0);
+        let history = self.area_history.entry(key.clone()).or_insert_with(|| AreaHistory {
+            first_seen_us: timestamp_us,
+            ..Default::default()
+        });
+        history.changes += changes;
+        *history.sightings.entry(class.as_str()).or_default() += 1;
+
+        let hours = ((timestamp_us - history.first_seen_us) as f32 / 3.6e9).max(1.0);
+        let total: u32 = history.sightings.values().sum();
+        let mut classes: Vec<(String, f32)> = history
+            .sightings
+            .iter()
+            .map(|(name, n)| (name.to_string(), *n as f32 / total as f32))
+            .collect();
+        classes.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        self.area_profiles.insert(
+            key,
+            AreaDynamicsProfile {
+                change_rate_per_hour: history.changes as f32 / hours,
+                typical_object_classes: classes,
+                last_updated: timestamp_us,
+            },
+        );
     }
 
     /// Helper: Haversine distance between two 3D points
@@ -337,7 +386,7 @@ mod tests {
         // Same pallet, slightly moved
         let obs2 = ObjectObservation {
             object_class: ObjectClass::Pallet,
-            position: [10.6, 20.0, 0.0],
+            position: [10.0 + 1.0 / 111_195.0, 20.0, 0.0], // one metre north
             covariance: GaussianCovariance::isotropic(0.5),
             timestamp: chrono::Utc::now().timestamp_micros(),
             confidence: 0.9,
@@ -409,5 +458,23 @@ mod tests {
         let predictions = fleet.predict_object_positions(now);
         assert_eq!(predictions.len(), 1);
         assert!(predictions[0].is_direct_observation);
+    }
+
+    #[test]
+    fn test_objects_a_street_apart_stay_separate_and_shape_the_profile() {
+        let mut fleet = FleetLearningEngine::new();
+        let seen = |lat: f64, second: i64| ObjectObservation {
+            object_class: ObjectClass::Person,
+            position: [lat, 20.0, 0.0],
+            covariance: GaussianCovariance::isotropic(0.5),
+            timestamp: 1_700_000_000_000_000 + second * 1_000_000,
+            confidence: 0.9,
+            dimensions: None,
+        };
+        fleet.ingest_observation("bot_01", vec![seen(10.0, 0), seen(10.0005, 0)]);
+        assert_eq!(fleet.object_store.len(), 2, "55 m apart in the same instant");
+        let profile = fleet.area_profiles.values().next().unwrap();
+        assert_eq!(profile.typical_object_classes, vec![("Person".to_string(), 1.0)]);
+        assert!(profile.change_rate_per_hour >= 1.0);
     }
 }

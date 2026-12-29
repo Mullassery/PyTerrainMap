@@ -172,8 +172,8 @@ sets, and this pass didn't run the full suite to reconcile them:
 
 **Status:** Core observation storage, spatial/temporal querying, and the
 HTTP/HTTPS server are real and tested. Terrain intelligence
-(`analyze_terrain`/`assess_mobility`) is fixed/demo output, not real
-terrain analysis, and Gaussian-splatting/3D-reconstruction are partially
+(`analyze_terrain`/`assess_mobility`) measures slope from real ground heights;
+its speeds and limits per robot type are built-in assumptions. Gaussian-splatting/3D-reconstruction are partially
 implemented — see the README's Features table before calling this
 "production ready" for those areas.
 

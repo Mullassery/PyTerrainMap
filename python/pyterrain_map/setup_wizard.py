@@ -55,7 +55,7 @@ class SetupWizard:
         self.config_file.chmod(0o600)  # Restrict to user only
 
     def _save_credentials(self, creds: Dict[str, Any]):
-        """Save credentials (sensitive data, encrypted in production)."""
+        """Save credentials as plain text that only this user can read."""
         with open(self.creds_file, "w") as f:
             json.dump(creds, f, indent=2)
         self.creds_file.chmod(0o600)  # Restrict to user only

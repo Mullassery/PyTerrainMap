@@ -82,7 +82,8 @@ pub fn analyze_terrain(lat: f64, lon: f64, radius_km: f64) -> PyResult<PyTerrain
 
     analysis.add_recommendation(
         "drone".to_string(),
-        "Safe area for aerial operations within radius".to_string(),
+        "Only ground elevation was checked: obstacles, weather and airspace rules were not"
+            .to_string(),
     );
     analysis.add_recommendation(
         "mobile_robot".to_string(),
@@ -94,9 +95,7 @@ pub fn analyze_terrain(lat: f64, lon: f64, radius_km: f64) -> PyResult<PyTerrain
         },
     );
 
-    // Real elevation data was successfully retrieved for this exact
-    // location, so this is higher-confidence than the old fixed 0.75 (which
-    // was assigned regardless of whether any real data backed the analysis).
+    // A fixed figure for "a real elevation lookup succeeded", not a measured accuracy.
     analysis.confidence = 0.85;
     Ok(analysis)
 }
@@ -105,6 +104,10 @@ pub fn analyze_terrain(lat: f64, lon: f64, radius_km: f64) -> PyResult<PyTerrain
 ///
 /// Evaluates terrain suitability for a specific robot type,
 /// providing difficulty scores, speed recommendations, and battery impact.
+///
+/// The flat-ground figures and slope limits per robot type are assumptions built into this
+/// function, not measurements of your robot; only the slope comes from `terrain_analysis`.
+/// An unknown robot type raises `ValueError`.
 ///
 /// # Arguments
 /// * `terrain_analysis` - TerrainAnalysis from analyze_terrain()
@@ -149,10 +152,10 @@ pub fn assess_mobility(
             assessment.battery_impact = 1.4;
             assessment.time_to_cross_100m_seconds = 125.0;
         }
-        _ => {
-            assessment.traversable = true;
-            assessment.difficulty = 0.5;
-            assessment.recommended_speed_ms = 0.5;
+        other => {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "unknown robot type {other:?}: expected drone, wheeled, quadruped or humanoid"
+            )));
         }
     }
 
@@ -371,7 +374,9 @@ fn matching_value_signature(value_json: &str) -> (f64, u64) {
 /// * `observations` - List of PyObservation instances
 ///
 /// # Returns
-/// Dict with fused result: confidence, consensus_value, contributing_robots
+/// Dict with `consensus_value` (sensor type -> value path such as `"celsius"` -> mean weighted
+/// by confidence times temporal confidence; headings are averaged as angles),
+/// `contributing_robots`, `count`, `unique_robots`, and average, lowest and highest confidence
 #[pyfunction]
 pub fn fuse_observations(observations: Vec<PyObservation>, py: Python) -> PyResult<Py<PyAny>> {
     if observations.is_empty() {
@@ -415,8 +420,89 @@ pub fn fuse_observations(observations: Vec<PyObservation>, py: Python) -> PyResu
     for (k, v) in results {
         py_dict.set_item(k, v)?;
     }
+    py_dict.set_item("consensus_value", consensus_values(&observations)?)?;
+    let mut robots: Vec<String> = robot_set.into_iter().collect();
+    robots.sort();
+    py_dict.set_item("contributing_robots", robots)?;
 
     Ok(py_dict.into())
+}
+
+/// Weighted mean of every number in the observations' values, per sensor type and path.
+fn consensus_values(
+    observations: &[PyObservation],
+) -> PyResult<HashMap<String, HashMap<String, f64>>> {
+    fn visit(value: &serde_json::Value, path: String, out: &mut Vec<(String, f64)>) {
+        let below = |key: &str| if path.is_empty() { key.to_string() } else { format!("{path}.{key}") };
+        match value {
+            serde_json::Value::Number(n) => out.extend(n.as_f64().map(|n| (path, n))),
+            serde_json::Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    visit(item, below(&i.to_string()), out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (key, item) in map {
+                    visit(item, below(key), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let is_heading = |path: &str| path == "heading" || path.ends_with(".heading");
+
+    // sensor type -> path -> (weighted sum, weighted sum of sines, total weight).
+    // The sums of a heading are of its cosine and sine.
+    let mut sums: HashMap<String, HashMap<String, (f64, f64, f64)>> = HashMap::new();
+    for obs in observations {
+        let value: serde_json::Value = serde_json::from_str(&obs.value_json).map_err(|e| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "observation from {} at {} has a value that is not JSON: {e}",
+                obs.robot_id, obs.timestamp
+            ))
+        })?;
+        let temporal = obs
+            .metadata
+            .get("temporal_temporal_confidence")
+            .and_then(|c| c.parse::<f64>().ok())
+            .unwrap_or(1.0);
+        let weight = obs.confidence as f64 * temporal;
+        if weight.is_nan() || weight <= 0.0 {
+            continue;
+        }
+        let mut numbers = Vec::new();
+        visit(&value, String::new(), &mut numbers);
+        let paths = sums.entry(obs.sensor_type.clone()).or_default();
+        for (path, number) in numbers {
+            let (a, b) = if is_heading(&path) {
+                let angle = number.to_radians();
+                (angle.cos(), angle.sin())
+            } else {
+                (number, 0.0)
+            };
+            let sum = paths.entry(path).or_default();
+            sum.0 += a * weight;
+            sum.1 += b * weight;
+            sum.2 += weight;
+        }
+    }
+    Ok(sums
+        .into_iter()
+        .map(|(sensor, paths)| {
+            let means = paths
+                .into_iter()
+                .map(|(path, (a, b, weight))| {
+                    let mean = if is_heading(&path) {
+                        b.atan2(a).to_degrees().rem_euclid(360.0)
+                    } else {
+                        a / weight
+                    };
+                    (path, mean)
+                })
+                .collect();
+            (sensor, means)
+        })
+        .collect())
 }
 
 /// Query observations by sensor type in a region and time range
@@ -424,7 +510,8 @@ pub fn fuse_observations(observations: Vec<PyObservation>, py: Python) -> PyResu
 /// Filters observations by sensor type within a spatial-temporal window.
 ///
 /// # Arguments
-/// * `sensor_type` - Sensor type filter (e.g., "thermal", "lidar", "camera")
+/// * `terrain` - The TerrainMap to search
+/// * `sensor_type` - Sensor type filter, in any letter case (e.g., "thermal", "lidar", "camera")
 /// * `north` - Northern boundary latitude
 /// * `south` - Southern boundary latitude
 /// * `east` - Eastern boundary longitude
@@ -434,30 +521,61 @@ pub fn fuse_observations(observations: Vec<PyObservation>, py: Python) -> PyResu
 ///
 /// # Returns
 /// QueryResult with matching observations
+#[allow(clippy::too_many_arguments)]
 #[pyfunction]
 pub fn query_by_sensor(
-    // NOTE: this module-level function is intentionally a stateless demo/stub --
-    // it has no handle to a persistent store, so there is nothing to actually
-    // filter yet. For a real filtered query against real data, use
-    // `TerrainMap.query()` on an actual `TerrainMap` instance instead. The
-    // parameters are kept (prefixed `_`) so the documented signature matches
-    // what a store-backed implementation would need.
-    _sensor_type: &str,
-    _north: f64,
-    _south: f64,
-    _east: f64,
-    _west: f64,
+    terrain: &PyTerrainMap,
+    sensor_type: &str,
+    north: f64,
+    south: f64,
+    east: f64,
+    west: f64,
     time_start_seconds: i64,
     time_end_seconds: i64,
 ) -> PyResult<PyQueryResult> {
-    let result = PyQueryResult {
-        total_count: 0,
-        observations: Vec::new(),
-        avg_confidence: 0.0,
-        time_range_seconds: (time_end_seconds - time_start_seconds) as u64,
-    };
+    if time_end_seconds < time_start_seconds {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "time_end_seconds is before time_start_seconds",
+        ));
+    }
+    let observations: Vec<PyObservation> = terrain
+        .observations_read()
+        .iter()
+        .filter(|obs| {
+            obs.sensor_type.eq_ignore_ascii_case(sensor_type)
+                && (south..=north).contains(&obs.location_lat)
+                && (west..=east).contains(&obs.location_lon)
+                && (time_start_seconds..time_end_seconds).contains(&obs.timestamp)
+        })
+        .cloned()
+        .collect();
+    let total: f32 = observations.iter().map(|obs| obs.confidence).sum();
 
-    Ok(result)
+    Ok(PyQueryResult {
+        total_count: observations.len() as u64,
+        avg_confidence: total / observations.len().max(1) as f32,
+        observations,
+        time_range_seconds: (time_end_seconds - time_start_seconds) as u64,
+    })
+}
+
+/// The H3 cell holding a position: (cell id, (latitude, longitude) of its centre)
+///
+/// Raises `ValueError` for a position outside WGS84 or a resolution outside 0-15.
+#[pyfunction]
+pub fn h3_cell(lat: f64, lon: f64, resolution: i32) -> PyResult<(String, (f64, f64))> {
+    let cell = crate::gaussian_splatting::store::h3_cell(lat, lon, resolution).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "no H3 cell for ({lat}, {lon}) at resolution {resolution}"
+        ))
+    })?;
+    let center = xs_h3::cell_to_lat_lng(cell).map_err(|e| {
+        pyo3::exceptions::PyValueError::new_err(format!("H3 cell has no centre: {e:?}"))
+    })?;
+    Ok((
+        format!("{:x}", cell.0),
+        (xs_h3::rads_to_degs(center.lat), xs_h3::rads_to_degs(center.lng)),
+    ))
 }
 
 /// Get explanation/metadata for a data field

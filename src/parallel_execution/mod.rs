@@ -222,20 +222,20 @@ impl SpaceTimeScheduler {
         let mut queues = self.work_queues.write();
 
         // Priority: late arrivals > real-time > batch > background
-        let late_arrivals = self.late_arrival_queue.write();
+        let mut late_arrivals = self.late_arrival_queue.write();
         if !late_arrivals.is_empty() {
+            let batch = late_arrivals.len().min(10); // Limit batch size
             return late_arrivals
-                .iter()
-                .take(10)  // Limit batch size
-                .map(|_task| WorkPacket {
-                    id: Uuid::new_v4(),
+                .drain(..batch)
+                .map(|task| WorkPacket {
+                    id: task.obs_id,
                     target_gpu: Some(gpu),
-                    region: None,
-                    time_window: None,
+                    region: task.affected_regions.first().copied(),
+                    time_window: task.affected_time_windows.first().copied(),
                     agent: None,
                     work_type: WorkType::TemporalQuery,
                     priority: WorkPriority::LateArrivalCorrection,
-                    created_at_us: 0,
+                    created_at_us: task.ingestion_time_us,
                 })
                 .collect();
         }
@@ -392,6 +392,8 @@ mod tests {
 
         scheduler.handle_late_arrival(task);
         assert_eq!(scheduler.metrics().late_arrivals_handled, 1);
+        assert_eq!(scheduler.schedule_next_batch(GPUDeviceId(0)).len(), 1);
+        assert!(scheduler.schedule_next_batch(GPUDeviceId(0)).is_empty());
     }
 
     #[test]

@@ -1022,6 +1022,21 @@ impl PyGaussianCacheManager {
         }
     }
 
+    /// Say which area a region key stands for. A key that was never defined stands for the
+    /// whole store.
+    pub fn define_region(
+        &self,
+        region_key: &str,
+        north: f64,
+        south: f64,
+        east: f64,
+        west: f64,
+    ) -> PyResult<()> {
+        self.inner
+            .define_region(region_key, north, south, east, west)
+            .map_err(pyo3::exceptions::PyValueError::new_err)
+    }
+
     /// Get terrain summary (Layer 0 - fast, summaries only)
     pub fn get_summary(&self, region_key: &str, store: &PyGaussianSplatStore) -> Py<PyAny> {
         let py_store_read = store.inner.read();
@@ -1034,7 +1049,10 @@ impl PyGaussianCacheManager {
             d.insert("avg_uncertainty", summary.avg_uncertainty.to_string());
             d.insert("splat_count", summary.splat_count.to_string());
             d.insert("confidence", confidence.to_string());
-            d.into_py_dict(py).expect("dict of strings should never fail to convert").into()
+            let d = d.into_py_dict(py).expect("dict of strings should never fail to convert");
+            d.set_item("terrain_distribution", summary.terrain_distribution)
+                .expect("a dict of counts always converts");
+            d.into()
         })
     }
 
@@ -1049,7 +1067,12 @@ impl PyGaussianCacheManager {
             d.insert("anomalies", facts.anomalies.len().to_string());
             d.insert("recent_splats", facts.recent_splats.to_string());
             d.insert("confidence", confidence.to_string());
-            d.into_py_dict(py).expect("dict of strings should never fail to convert").into()
+            let d = d.into_py_dict(py).expect("dict of strings should never fail to convert");
+            d.set_item("anomaly_details", facts.anomalies)
+                .and_then(|_| d.set_item("contributing_bots", facts.contributing_bots))
+                .and_then(|_| d.set_item("high_uncertainty_areas", facts.high_uncertainty_areas))
+                .expect("lists of plain values always convert");
+            d.into()
         })
     }
 
@@ -1065,7 +1088,11 @@ impl PyGaussianCacheManager {
             d.insert("splat_count", context.splat_count.to_string());
             d.insert("freshness", context.freshness_score.to_string());
             d.insert("confidence", confidence.to_string());
-            d.into_py_dict(py).expect("dict of strings should never fail to convert").into()
+            let d = d.into_py_dict(py).expect("dict of strings should never fail to convert");
+            d.set_item("terrain_consensus", context.terrain_consensus)
+                .and_then(|_| d.set_item("uncertainty_samples", context.uncertainty_samples))
+                .expect("plain values always convert");
+            d.into()
         })
     }
 

@@ -11,7 +11,6 @@ pub struct ExplorationTarget {
     pub priority: f32,
     pub unknownness: f32,
     pub info_gain: f32,
-    pub strategic_value: f32,
     pub risk: f32,
     pub predicted: Option<PredictedSplat>,
 }
@@ -20,7 +19,6 @@ pub struct ExplorationTarget {
 pub struct GaussianExplorationStrategy {
     pub unknown_weight: f32,    // 0.4
     pub info_gain_weight: f32,  // 0.3
-    pub strategic_weight: f32,  // 0.2
     pub risk_weight: f32,       // 0.1
 }
 
@@ -29,7 +27,6 @@ impl GaussianExplorationStrategy {
         GaussianExplorationStrategy {
             unknown_weight: 0.4,
             info_gain_weight: 0.3,
-            strategic_weight: 0.2,
             risk_weight: 0.1,
         }
     }
@@ -43,7 +40,6 @@ impl GaussianExplorationStrategy {
         } else {
             1.0 - ((nearby.len() as f32) / 20.0).min(1.0)
         };
-        let strategic_value = 0.5;  // Placeholder
         let risk = nearby
             .iter()
             .map(|s| 1.0 - s.traversability)
@@ -52,7 +48,6 @@ impl GaussianExplorationStrategy {
 
         let priority = self.unknown_weight * unknownness
             + self.info_gain_weight * info_gain
-            + self.strategic_weight * strategic_value
             - self.risk_weight * risk;
 
         ExplorationTarget {
@@ -60,7 +55,6 @@ impl GaussianExplorationStrategy {
             priority,
             unknownness,
             info_gain,
-            strategic_value,
             risk,
             predicted: None,
         }

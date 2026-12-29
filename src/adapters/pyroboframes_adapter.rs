@@ -24,6 +24,8 @@ pub struct AlignedDataFrame {
     pub window_size_us: i64,
     /// Robot identifier
     pub robot_id: String,
+    /// Where the robot was at the reference time
+    pub location: GeoPoint,
     /// Sensor readings keyed by sensor_name
     pub sensor_readings: HashMap<String, SensorReading>,
 }
@@ -91,7 +93,7 @@ impl RoboticsDataFrameAdapter {
                 id: Uuid::new_v4(),
                 robot_id: frame.robot_id.clone(),
                 timestamp: reading.capture_time_us,
-                location: GeoPoint::new(0.0, 0.0), // Will be set from sensor data or external source
+                location: frame.location,
                 elevation_asl: None,
                 sensor_type: reading.sensor_type,
                 value: reading.value.clone(),
@@ -176,6 +178,7 @@ mod tests {
             reference_time_us: 1_000_000,
             window_size_us: 50_000, // 50ms window
             robot_id: "robot-1".to_string(),
+            location: GeoPoint::new(52.0, 13.0),
             sensor_readings,
         }
     }
@@ -194,6 +197,7 @@ mod tests {
         let obs = adapter.ingest_dataframe(&frame).unwrap();
         assert_eq!(obs.len(), 1);
         assert_eq!(obs[0].robot_id, "robot-1");
+        assert_eq!(obs[0].location, GeoPoint::new(52.0, 13.0));
         assert_eq!(obs[0].metadata.get("episode_id"), Some(&"episode-1".to_string()));
     }
 
@@ -235,6 +239,7 @@ mod tests {
             reference_time_us: 1_000_000,
             window_size_us: 50_000,
             robot_id: "robot-1".to_string(),
+            location: GeoPoint::new(52.0, 13.0),
             sensor_readings: HashMap::new(),
         };
 

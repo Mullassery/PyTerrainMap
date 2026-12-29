@@ -53,6 +53,9 @@ pub struct FleetStatistics {
     pub total_observations: u32,
     pub success_rate_by_environment: HashMap<String, f32>,
     pub average_traversal_time_by_connector: HashMap<String, u32>,
+    /// Successful crossings behind each of those averages
+    #[serde(default)]
+    pub crossings_by_connector: HashMap<String, u32>,
     pub energy_cost_by_terrain: HashMap<String, f32>,
     pub failure_reasons: HashMap<String, u32>,
     pub robot_capability_profiles: HashMap<String, RobotProfile>,
@@ -65,6 +68,7 @@ impl FleetStatistics {
             total_observations: 0,
             success_rate_by_environment: HashMap::new(),
             average_traversal_time_by_connector: HashMap::new(),
+            crossings_by_connector: HashMap::new(),
             energy_cost_by_terrain: HashMap::new(),
             failure_reasons: HashMap::new(),
             robot_capability_profiles: HashMap::new(),
@@ -86,22 +90,21 @@ impl FleetStatistics {
             *self.failure_reasons.entry(reason.clone()).or_insert(0) += 1;
         }
 
-        // Track traversal times for successful traversals
+    }
+
+    /// Update from an observation of crossing a connector of a known type ("door", "stairs"...),
+    /// also averaging the time successful crossings of that type take
+    pub fn update_from_crossing(&mut self, obs: &TraversabilityObservation, connector_type: &str) {
+        self.update_from_observation(obs);
         if let crate::traversability::TraversalOutcome::Success { time_ms, .. } = &obs.outcome {
-            let edge_type = "generic";  // Placeholder - would use actual edge type
-            let current_avg = self.average_traversal_time_by_connector
-                .get(edge_type)
-                .copied()
-                .unwrap_or(0);
-
-            let new_avg = if current_avg == 0 {
-                *time_ms
-            } else {
-                ((current_avg as u64 + *time_ms as u64) / 2) as u32
-            };
-
-            self.average_traversal_time_by_connector
-                .insert(edge_type.to_string(), new_avg);
+            let n = self.crossings_by_connector.entry(connector_type.to_string()).or_insert(0);
+            *n += 1;
+            let average = self
+                .average_traversal_time_by_connector
+                .entry(connector_type.to_string())
+                .or_insert(0);
+            let change = (*time_ms as f64 - *average as f64) / *n as f64;
+            *average = (*average as f64 + change).round() as u32;
         }
     }
 
@@ -128,7 +131,8 @@ impl FleetStatistics {
         }
     }
 
-    /// Get expected cost for a connector and robot type
+    /// Expected (time in ms, energy) for a connector and robot type. Without observations
+    /// these are the assumed defaults 1000 ms and 0.1.
     pub fn expected_cost_for(
         &self,
         connector_type: &str,

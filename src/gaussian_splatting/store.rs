@@ -7,6 +7,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// H3 resolution of the splat index: cells about 10 m across.
+const SPLAT_H3_RESOLUTION: i32 = 12;
+
+/// The H3 cell holding a position in degrees, or `None` outside WGS84.
+pub(crate) fn h3_cell(lat: f64, lon: f64, resolution: i32) -> Option<xs_h3::H3Index> {
+    if !crate::types::GeoPoint::new(lat, lon).is_valid() {
+        return None;
+    }
+    let point = xs_h3::LatLng {
+        lat: xs_h3::degs_to_rads(lat),
+        lng: xs_h3::degs_to_rads(lon),
+    };
+    xs_h3::lat_lng_to_cell(&point, resolution).ok()
+}
+
 /// Spatial index key: H3 cell + elevation tier
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct H3SplatKey {
@@ -16,11 +31,7 @@ pub struct H3SplatKey {
 
 impl H3SplatKey {
     pub fn from_position(lat: f64, lon: f64, elevation_m: f64) -> Option<Self> {
-        // Simplified H3-like indexing: hash lat/lon to create a deterministic cell index
-        // In a full implementation, would use xs_h3 crate's proper H3 implementation
-        let lat_idx = ((lat * 1000.0) as i64) & 0xFFFFF;
-        let lon_idx = ((lon * 1000.0) as i64) & 0xFFFFF;
-        let h3_index = ((lat_idx << 32) | lon_idx) as u64;
+        let h3_index = h3_cell(lat, lon, SPLAT_H3_RESOLUTION)?.0;
         let elevation_tier = (elevation_m / 2.0).floor() as i32;
 
         Some(H3SplatKey {
@@ -55,6 +66,9 @@ pub struct GaussianSplatStore {
     pub fleet: FleetLearningEngine,
     /// Statistics
     stats: StoreStats,
+    /// Confidence each splat had at its last update, so that decay is measured from there
+    /// however often it is applied: splat id -> (last_updated, confidence)
+    undecayed: HashMap<Uuid, (i64, f32)>,
 }
 
 impl GaussianSplatStore {
@@ -74,13 +88,15 @@ impl GaussianSplatStore {
                 coverage_area_m2: 0.0,
                 change_events_recorded: 0,
             },
+            undecayed: HashMap::new(),
         }
     }
 
-    /// Insert a new terrain splat
+    /// Insert a terrain splat, replacing the one with the same id if there is one
     pub fn insert(&mut self, splat: TerrainGaussian) -> Uuid {
         let id = splat.id;
-        self.update_stats_for_insert(&splat);
+        self.remove(id);
+        self.count(splat.splat_kind, 1);
 
         if let Some(key) = H3SplatKey::from_position(splat.position[0], splat.position[1], splat.position[2]) {
             self.spatial_index.entry(key).or_default().push(id);
@@ -107,14 +123,13 @@ impl GaussianSplatStore {
                 observations_merged: 1,
             }
         } else {
-            // Fuse with first nearby splat
-            let target_id = nearby[0];
-            let mut target = self.splats.get_mut(&target_id).unwrap().clone();
+            // Fuse with the nearest one
+            let mut target = self.splats[&nearby[0]].clone();
 
             let result = ObservationFuser::fuse(&mut target, &incoming);
             self.stats.total_fusions += 1;
 
-            self.splats.insert(target_id, target);
+            self.insert(target);
             result
         }
     }
@@ -144,27 +159,51 @@ impl GaussianSplatStore {
 
     /// Apply temporal decay to all splats
     pub fn apply_temporal_decay(&mut self, current_time_us: i64, decay: &DecayFunction) {
-        for splat in self.splats.values_mut() {
+        for (id, splat) in self.splats.iter_mut() {
+            let fresh = (splat.last_updated, splat.confidence);
+            let base = self.undecayed.entry(*id).or_insert(fresh);
+            if base.0 != splat.last_updated {
+                *base = fresh;
+            }
             let age_ms = (current_time_us - splat.last_updated) / 1000;
-            let decayed = decay.apply(splat.confidence, age_ms);
-            splat.set_confidence(decayed);
+            splat.set_confidence(decay.apply(base.1, age_ms));
         }
+    }
+
+    /// Every terrain splat, in no particular order
+    pub fn splats(&self) -> impl Iterator<Item = &TerrainGaussian> {
+        self.splats.values()
+    }
+
+    /// Remove one splat
+    pub fn remove(&mut self, id: Uuid) -> Option<TerrainGaussian> {
+        let splat = self.splats.remove(&id)?;
+        self.undecayed.remove(&id);
+        let [lat, lon, elevation] = splat.position;
+        if let Some(key) = H3SplatKey::from_position(lat, lon, elevation) {
+            if let Some(ids) = self.spatial_index.get_mut(&key) {
+                ids.retain(|other| *other != id);
+                if ids.is_empty() {
+                    self.spatial_index.remove(&key);
+                }
+            }
+        }
+        self.count(splat.splat_kind, -1);
+        Some(splat)
+    }
+
+    /// Remove every splat `expired` says yes to
+    pub fn remove_where(&mut self, expired: impl Fn(&TerrainGaussian) -> bool) -> u32 {
+        let ids: Vec<Uuid> = self.splats.values().filter(|s| expired(s)).map(|s| s.id).collect();
+        for id in &ids {
+            self.remove(*id);
+        }
+        ids.len() as u32
     }
 
     /// Remove stale splats below confidence threshold
     pub fn remove_stale(&mut self, min_confidence: f32) -> u32 {
-        let initial_count = self.splats.len() as u32;
-        let ids_to_remove: Vec<Uuid> = self.splats
-            .iter()
-            .filter(|(_, splat)| splat.confidence < min_confidence)
-            .map(|(id, _)| *id)
-            .collect();
-
-        for id in ids_to_remove {
-            self.splats.remove(&id);
-        }
-
-        initial_count - (self.splats.len() as u32)
+        self.remove_where(|splat| splat.confidence < min_confidence)
     }
 
     /// Delegate to fleet learning engine
@@ -189,8 +228,21 @@ impl GaussianSplatStore {
     }
 
     /// Get current statistics
+    ///
+    /// `coverage_area_m2` is the ground area of the H3 cells (about 10 m across) that hold
+    /// a splat.
     pub fn stats(&self) -> StoreStats {
-        self.stats.clone()
+        let cells: std::collections::HashSet<u64> =
+            self.spatial_index.keys().map(|key| key.h3_index).collect();
+        let area: f64 = cells
+            .iter()
+            .filter_map(|cell| xs_h3::cell_area_m2(xs_h3::H3Index(*cell)).ok())
+            .sum();
+        StoreStats {
+            object_splats: self.fleet.object_store.len(),
+            coverage_area_m2: area as f32,
+            ..self.stats.clone()
+        }
     }
 
     // === Private helpers ===
@@ -200,7 +252,8 @@ impl GaussianSplatStore {
         position: &[f64; 3],
         covariance: &GaussianCovariance,
     ) -> Vec<Uuid> {
-        self.splats
+        let mut nearby: Vec<(f32, Uuid)> = self
+            .splats
             .iter()
             .filter_map(|(id, splat)| {
                 let overlap = splat.overlap_mahalanobis(&TerrainGaussian {
@@ -218,21 +271,21 @@ impl GaussianSplatStore {
                     metadata: std::collections::HashMap::new(),
                 });
 
-                if overlap <= 9.0 {  // Within 3σ
-                    Some(*id)
-                } else {
-                    None
-                }
+                (overlap <= 9.0).then_some((overlap, *id)) // Within 3σ
             })
-            .collect()
+            .collect();
+        nearby.sort_by(|a, b| a.0.total_cmp(&b.0));
+        nearby.into_iter().map(|(_, id)| id).collect()
     }
 
-    fn update_stats_for_insert(&mut self, splat: &TerrainGaussian) {
-        self.stats.total_splats += 1;
-        match splat.splat_kind {
-            SplatKind::Terrain => self.stats.terrain_splats += 1,
-            SplatKind::Passage => self.stats.passage_splats += 1,
-            SplatKind::Prediction => self.stats.prediction_splats += 1,
+    fn count(&mut self, kind: SplatKind, change: isize) {
+        let stats = &mut self.stats;
+        let adjust = |n: &mut usize| *n = n.saturating_add_signed(change);
+        adjust(&mut stats.total_splats);
+        match kind {
+            SplatKind::Terrain => adjust(&mut stats.terrain_splats),
+            SplatKind::Passage => adjust(&mut stats.passage_splats),
+            SplatKind::Prediction => adjust(&mut stats.prediction_splats),
             _ => {}
         }
     }
@@ -298,6 +351,50 @@ mod tests {
 
         let results = store.query_radius([40.7128, -74.0060, 10.0], 1000.0);
         assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn test_fuses_only_what_is_really_close() {
+        let mut store = GaussianSplatStore::new();
+        let at = |lat| TerrainGaussian::from_point_observation([lat, -74.0, 10.0], "bot", 0.8);
+        store.insert_or_fuse(at(40.0));
+        let near = store.insert_or_fuse(at(40.0 + 1.0 / 111_195.0)); // one metre
+        assert!(matches!(near.action, FusionAction::Fused { .. }));
+        let far = store.insert_or_fuse(at(40.001)); // 111 metres
+        assert!(matches!(far.action, FusionAction::Created));
+        assert_eq!(store.stats().total_splats, 2);
+        let fused = store.query_radius([40.0, -74.0, 10.0], 10.0)[0].position[0];
+        assert!((fused - (40.0 + 0.5 / 111_195.0)).abs() < 1e-8, "{fused}");
+    }
+
+    #[test]
+    fn test_coverage_counts_ground_once_and_shrinks_on_removal() {
+        let mut store = GaussianSplatStore::new();
+        let at = |lat, up| TerrainGaussian::from_point_observation([lat, -74.0, up], "bot", 0.8);
+        store.insert(at(40.0, 0.0));
+        let one = store.stats().coverage_area_m2;
+        assert!((150.0..500.0).contains(&one), "{one}");
+        store.insert(at(40.0, 50.0));
+        assert_eq!(store.stats().coverage_area_m2, one);
+        store.insert(at(41.0, 0.0));
+        assert!(store.stats().coverage_area_m2 > 1.8 * one);
+        assert_eq!(store.remove_where(|s| s.position[0] > 40.5), 1);
+        assert_eq!(store.stats().coverage_area_m2, one);
+        assert_eq!(store.stats().total_splats, 2);
+    }
+
+    #[test]
+    fn test_decay_does_not_depend_on_how_often_it_is_applied() {
+        let decay = DecayFunction::Exponential { half_life_ms: 1000 };
+        let mut store = GaussianSplatStore::new();
+        let splat = TerrainGaussian::from_point_observation([40.0, -74.0, 0.0], "bot", 0.8);
+        let (start, confidence) = (splat.last_updated, splat.confidence);
+        store.insert(splat);
+        for ms in [250, 500, 750, 1000] {
+            store.apply_temporal_decay(start + ms * 1000, &decay);
+        }
+        let left = store.splats().next().unwrap().confidence;
+        assert!((left - confidence / 2.0).abs() < 1e-3, "{left}");
     }
 
     #[test]

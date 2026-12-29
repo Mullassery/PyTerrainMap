@@ -97,6 +97,7 @@ fuse_observations = _core.fuse_observations
 query_by_sensor = _core.query_by_sensor
 explain_field = _core.explain_field
 is_accessible = _core.is_accessible
+h3_cell = _core.h3_cell
 
 # Real HTTP/HTTPS API server
 start_server = _core.start_server
@@ -122,6 +123,11 @@ class Persona:
 
 # CLI and grid-map helpers
 from . import cli  # noqa: F401, E402
+from .ecosystem import (  # noqa: E402
+    export_regions,
+    observations_from_dataset,
+    observations_from_tracks,
+)
 from .gridmap import GridCell, build_grid_map, write_grid_map  # noqa: E402
 
 # Public API
@@ -146,6 +152,10 @@ __all__ = [
     "query_by_sensor",
     "explain_field",
     "is_accessible",
+    "h3_cell",
+    "observations_from_dataset",
+    "observations_from_tracks",
+    "export_regions",
     "start_server",
     "ServerHandle",
     "run_op",

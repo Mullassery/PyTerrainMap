@@ -8,6 +8,7 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
+use crate::gaussian_splatting::core::{offset_m, TerrainType};
 use crate::gaussian_splatting::{GaussianSplatStore, ObservationFuser, TerrainGaussian};
 
 /// Message from bot to fleet about observations
@@ -25,8 +26,6 @@ pub struct BotObservationMessage {
 /// Conflict resolution policy when different bots observe same location
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConflictResolution {
-    /// Use majority vote (most common observation wins)
-    MajorityVote,
     /// Use highest confidence
     HighestConfidence,
     /// Use most recent observation
@@ -44,9 +43,10 @@ pub struct FleetSyncState {
     pub last_sync_time: HashMap<String, i64>,
     /// Observations pending sync
     pub pending_observations: usize,
-    /// Conflicts detected this session
+    /// Times two bots disagreed about the same place: another terrain type, or
+    /// traversability more than 0.3 apart
     pub conflicts_resolved: u32,
-    /// Total observations fused
+    /// Total observations taken into the shared map
     pub total_fused: u64,
 }
 
@@ -78,8 +78,16 @@ pub struct FleetCoordinator {
 }
 
 impl FleetCoordinator {
-    /// Create new fleet coordinator
+    /// Create new fleet coordinator that blends observations of the same place
     pub fn new(store: Arc<RwLock<GaussianSplatStore>>) -> Self {
+        Self::with_policy(store, ConflictResolution::Consensus)
+    }
+
+    /// Create new fleet coordinator with another way of combining observations
+    pub fn with_policy(
+        store: Arc<RwLock<GaussianSplatStore>>,
+        conflict_policy: ConflictResolution,
+    ) -> Self {
         FleetCoordinator {
             store,
             state: Arc::new(RwLock::new(FleetSyncState {
@@ -90,7 +98,7 @@ impl FleetCoordinator {
                 total_fused: 0,
             })),
             bot_statuses: Arc::new(RwLock::new(HashMap::new())),
-            conflict_policy: ConflictResolution::Consensus,
+            conflict_policy,
             message_log: Arc::new(RwLock::new(Vec::new())),
             max_log_size: 10000,
         }
@@ -121,7 +129,17 @@ impl FleetCoordinator {
     }
 
     /// Ingest observation from bot
+    ///
+    /// The nearest splat within 5 m is combined with it; otherwise it becomes a new one.
     pub fn ingest_bot_observation(&self, message: BotObservationMessage) -> Result<(), String> {
+        let (lat, lon, elevation) = message.location;
+        if !crate::types::GeoPoint::new(lat, lon).is_valid() || !elevation.is_finite() {
+            return Err(format!("invalid location ({lat}, {lon}, {elevation})"));
+        }
+        if !(0.0..=1.0).contains(&message.traversability) || !(0.0..=1.0).contains(&message.confidence) {
+            return Err("traversability and confidence must be between 0 and 1".to_string());
+        }
+
         // Register bot if not already registered
         if !self.state.read().active_bots.contains(&message.bot_id) {
             self.register_bot(&message.bot_id);
@@ -136,32 +154,53 @@ impl FleetCoordinator {
         drop(log);
 
         // Create Gaussian splat from observation
-        if let Some(_terrain_type) = &message.terrain_type {
-            let splat = TerrainGaussian::from_point_observation(
-                [message.location.0, message.location.1, message.location.2 as f64],
-                &message.bot_id,
-                message.traversability,
-            );
+        let mut splat = TerrainGaussian::from_point_observation(
+            [lat, lon, elevation as f64],
+            &message.bot_id,
+            message.traversability,
+        );
+        splat.confidence = message.confidence;
+        splat.created_at = message.timestamp_us;
+        splat.last_updated = message.timestamp_us;
+        if let Some(terrain_type) = &message.terrain_type {
+            splat.terrain_type = TerrainType::from_str(terrain_type);
+        }
 
+        let conflict = {
             let mut store = self.store.write();
+            let distance = |s: &TerrainGaussian| -> f64 {
+                offset_m(splat.position, s.position).iter().map(|d| d * d).sum()
+            };
             let existing = store
                 .query_radius(splat.position, 5.0)
-                .first()
-                .map(|s| (*s).clone());
-
+                .into_iter()
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                .cloned();
+            let mut conflict = false;
             let resolved = match existing {
-                Some(existing) => self.resolve_conflict(&existing, &splat),
+                Some(existing) => {
+                    let known = |t| !matches!(t, TerrainType::Unknown(_));
+                    let other_bot = !existing.source_bots.contains(&message.bot_id);
+                    conflict = other_bot
+                        && ((existing.traversability - splat.traversability).abs() > 0.3
+                            || (known(existing.terrain_type)
+                                && known(splat.terrain_type)
+                                && existing.terrain_type != splat.terrain_type));
+                    store.remove(existing.id);
+                    self.resolve_conflict(&existing, &splat)
+                }
                 None => splat,
             };
-
             store.insert(resolved);
-        }
+            conflict
+        };
 
         // Update bot status
         let mut statuses = self.bot_statuses.write();
         if let Some(status) = statuses.get_mut(&message.bot_id) {
             status.last_heard_from_us = message.timestamp_us;
             status.observations_contributed += 1;
+            status.conflicts_triggered += conflict as u32;
             status.location = Some(message.location);
         }
         drop(statuses);
@@ -171,16 +210,16 @@ impl FleetCoordinator {
         state.last_sync_time
             .insert(message.bot_id.clone(), message.timestamp_us);
         state.total_fused += 1;
+        state.conflicts_resolved += conflict as u32;
 
         Ok(())
     }
 
-    /// Broadcast observation to all bots (simulated)
+    /// Take an observation into the map every registered bot shares, and return how many
+    /// bots that is. Nothing is sent over a network: other processes do not hear of it.
     pub fn broadcast_observation(&self, message: BotObservationMessage) -> Result<u32, String> {
         self.ingest_bot_observation(message)?;
 
-        // In real deployment, would send to all other bots
-        // For now, just track that it was broadcast
         let state = self.state.read();
         let broadcast_count = state.active_bots.len();
         Ok(broadcast_count as u32)
@@ -245,7 +284,7 @@ impl FleetCoordinator {
                     existing.clone()
                 }
             }
-            ConflictResolution::MajorityVote | ConflictResolution::Consensus => {
+            ConflictResolution::Consensus => {
                 let mut merged = existing.clone();
                 ObservationFuser::fuse(&mut merged, incoming);
                 merged
@@ -378,5 +417,37 @@ mod tests {
 
         let history = coordinator.message_history(Some(10));
         assert_eq!(history.len(), 1);
+    }
+
+    #[test]
+    fn test_messages_reach_the_map_whole_and_conflicts_are_counted() {
+        let store = Arc::new(RwLock::new(GaussianSplatStore::new()));
+        let coordinator =
+            FleetCoordinator::with_policy(store.clone(), ConflictResolution::HighestConfidence);
+        let message = |bot: &str, terrain: Option<&str>, traversability, confidence| {
+            BotObservationMessage {
+                bot_id: bot.to_string(),
+                timestamp_us: 42,
+                location: (40.0, -74.0, 10.0),
+                observation_type: "terrain".to_string(),
+                terrain_type: terrain.map(str::to_string),
+                traversability,
+                confidence,
+            }
+        };
+        coordinator.ingest_bot_observation(message("a", None, 0.8, 0.6)).unwrap();
+        coordinator.ingest_bot_observation(message("b", Some("Road"), 0.8, 0.7)).unwrap();
+        assert_eq!(coordinator.fleet_state().conflicts_resolved, 0);
+        coordinator.ingest_bot_observation(message("c", Some("Mud"), 0.2, 0.9)).unwrap();
+        assert_eq!(coordinator.fleet_state().conflicts_resolved, 1);
+        assert_eq!(coordinator.get_bot_status("c").unwrap().conflicts_triggered, 1);
+
+        let store = store.read();
+        assert_eq!(store.stats().total_splats, 1);
+        let splat = store.splats().next().unwrap();
+        assert_eq!(splat.terrain_type, TerrainType::Mud);
+        assert_eq!((splat.confidence, splat.last_updated), (0.9, 42));
+
+        assert!(coordinator.ingest_bot_observation(message("d", None, 1.5, 0.9)).is_err());
     }
 }

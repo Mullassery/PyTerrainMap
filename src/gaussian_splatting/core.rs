@@ -3,6 +3,30 @@ use std::collections::HashMap;
 use uuid::Uuid;
 use chrono::Utc;
 
+/// Metres `[north, east, up]` from one `[lat, lon, elevation_m]` position to another.
+///
+/// Covariances are in metres, so every comparison against one has to go through this.
+/// Accurate for the short distances splats are compared over, not for whole continents.
+pub fn offset_m(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    const M_PER_DEG: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
+    let mid_lat = ((from[0] + to[0]) / 2.0).to_radians();
+    let delta_lon = (to[1] - from[1] + 540.0).rem_euclid(360.0) - 180.0;
+    [
+        (to[0] - from[0]) * M_PER_DEG,
+        delta_lon * M_PER_DEG * mid_lat.cos(),
+        to[2] - from[2],
+    ]
+}
+
+/// Inverse of [`offset_m`]: the position `offset` metres from `from`.
+pub fn moved_by_m(from: [f64; 3], offset: [f64; 3]) -> [f64; 3] {
+    const M_PER_DEG: f64 = 6_371_000.0 * std::f64::consts::PI / 180.0;
+    let lat = from[0] + offset[0] / M_PER_DEG;
+    let mid_lat = ((from[0] + lat) / 2.0).to_radians();
+    let lon = from[1] + offset[1] / (M_PER_DEG * mid_lat.cos().max(1e-9));
+    [lat, (lon + 540.0).rem_euclid(360.0) - 180.0, from[2] + offset[2]]
+}
+
 /// Terrain classification enum
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum TerrainType {
@@ -234,11 +258,7 @@ impl TerrainGaussian {
 
     /// Compute overlap with another splat using Mahalanobis distance
     pub fn overlap_mahalanobis(&self, other: &TerrainGaussian) -> f32 {
-        let delta = [
-            (other.position[0] - self.position[0]) as f32,
-            (other.position[1] - self.position[1]) as f32,
-            (other.position[2] - self.position[2]) as f32,
-        ];
+        let delta = offset_m(self.position, other.position).map(|d| d as f32);
         self.covariance.mahalanobis_sq(delta)
     }
 
@@ -360,8 +380,11 @@ mod tests {
     #[test]
     fn test_terrain_gaussian_overlaps() {
         let g1 = TerrainGaussian::from_point_observation([0.0, 0.0, 0.0], "bot_01", 0.5);
-        let g2 = TerrainGaussian::from_point_observation([0.001, 0.001, 0.1], "bot_02", 0.6);
+        let g2 = TerrainGaussian::from_point_observation([0.3 / 111_195.0, 0.0, 0.1], "bot_02", 0.6);
         assert!(g1.overlaps(&g2, 3.0));
+        // 0.001 degrees is about 111 m
+        let far = TerrainGaussian::from_point_observation([0.001, 0.0, 0.0], "bot_02", 0.6);
+        assert!(!g1.overlaps(&far, 3.0));
     }
 
     #[test]

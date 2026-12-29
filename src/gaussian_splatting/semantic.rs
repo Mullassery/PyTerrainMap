@@ -88,9 +88,18 @@ impl SemanticGaussianMapper {
         }
     }
 
-    /// Classify terrain from metadata (placeholder)
-    pub fn classify_from_metadata(&self, _metadata: &HashMap<String, String>) -> TerrainType {
-        TerrainType::Unknown(0)
+    /// Terrain named by the `terrain_type`, `terrain` or `surface` key, in any letter case.
+    /// `Unknown` when there is no such key or its value is not a known type.
+    pub fn classify_from_metadata(&self, metadata: &HashMap<String, String>) -> TerrainType {
+        const KNOWN: [&str; 10] = [
+            "Road", "Grass", "Mud", "Water", "Sand", "Corridor", "Stairs", "Obstacle",
+            "ChargingStation", "RestrictedArea",
+        ];
+        ["terrain_type", "terrain", "surface"]
+            .iter()
+            .filter_map(|key| metadata.get(*key))
+            .find_map(|value| KNOWN.iter().find(|name| name.eq_ignore_ascii_case(value.trim())))
+            .map_or(TerrainType::Unknown(0), |name| TerrainType::from_str(name))
     }
 
     /// Filter splats to those preferred by a bot type

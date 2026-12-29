@@ -85,6 +85,7 @@ impl RiskAlert {
 pub struct RiskScorer {
     pub threshold: f32,
     pub alerts: Vec<RiskAlert>,
+    pending: Vec<RiskFactor>,
 }
 
 impl RiskScorer {
@@ -93,12 +94,13 @@ impl RiskScorer {
         RiskScorer {
             threshold,
             alerts: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
     /// Score location based on point
     pub fn score_point(&mut self, point: TemporalPoint) -> Option<RiskAlert> {
-        let mut factors = Vec::new();
+        let mut factors = std::mem::take(&mut self.pending);
 
         // Check elevation extremes
         if point.z > 1000.0 {
@@ -137,9 +139,9 @@ impl RiskScorer {
         }
     }
 
-    /// Add custom risk factor
-    pub fn add_factor(&mut self, _factor: RiskFactor) {
-        // Store for batching
+    /// Add a factor of your own to the next point that is scored
+    pub fn add_factor(&mut self, factor: RiskFactor) {
+        self.pending.push(factor);
     }
 
     /// Get risk statistics
@@ -214,5 +216,16 @@ mod tests {
         let stats = scorer.statistics();
 
         assert_eq!(stats.total_alerts, 0);
+    }
+
+    #[test]
+    fn test_added_factor_counts_for_the_next_point_only() {
+        let mut scorer = RiskScorer::new(0.7);
+        scorer.add_factor(RiskFactor::new("landslide", 1.0, 1.0));
+        let point = || TemporalPoint { x: 1.0, y: 2.0, z: 3.0, timestamp: 0, quality: 0.9 };
+        let alert = scorer.score_point(point()).unwrap();
+        assert_eq!(alert.risk_level, RiskLevel::Critical);
+        assert_eq!(alert.factors[0].factor_type, "landslide");
+        assert!(scorer.score_point(point()).is_none());
     }
 }

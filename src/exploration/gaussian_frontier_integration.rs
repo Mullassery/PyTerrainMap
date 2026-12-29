@@ -50,11 +50,16 @@ impl GaussianFrontierScorer {
             (frontier.expected_information_gain + (uncertainty * self.uncertainty_weight)) / 2.0
         };
 
+        // How hard the ground within 50 m is to cross; the uncertainty covers not knowing
+        let nearby = store.query_radius([frontier_lat, frontier_lon, frontier_elev as f64], 50.0);
+        let terrain_difficulty = nearby.iter().map(|s| 1.0 - s.traversability).sum::<f32>()
+            / nearby.len().max(1) as f32;
+
         // Risk assessment includes Gaussian uncertainty
         let risk = self.risk_evaluator.estimate_risk(
             0,  // No nearby failures data from Gaussian store
             uncertainty,  // Use Gaussian uncertainty directly
-            0.0,  // Terrain difficulty would come from splat traversability
+            terrain_difficulty,
         );
 
         // Curiosity = information scarcity is the uncertainty

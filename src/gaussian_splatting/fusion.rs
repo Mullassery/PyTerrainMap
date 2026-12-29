@@ -1,4 +1,4 @@
-use crate::gaussian_splatting::core::{GaussianCovariance, TerrainGaussian, TerrainType};
+use crate::gaussian_splatting::core::{moved_by_m, offset_m, GaussianCovariance, TerrainGaussian, TerrainType};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -62,7 +62,7 @@ impl ObservationFuser {
         existing.traversability = weighted_trav.clamp(0.0, 1.0);
         existing.observation_count += 1;
         existing.increase_confidence(confidence_delta);
-        existing.last_updated = chrono::Utc::now().timestamp_micros();
+        existing.last_updated = existing.last_updated.max(incoming.last_updated);
 
         // 6. Merge source attribution
         for bot in &incoming.source_bots {
@@ -91,62 +91,30 @@ impl ObservationFuser {
         }
     }
 
-    /// Fuse two positions using inverse-covariance weighting
-    /// new_pos = (Σ₁⁻¹·μ₁ + Σ₂⁻¹·μ₂) / (Σ₁⁻¹ + Σ₂⁻¹)
+    /// Fuse two positions using inverse-covariance weighting:
+    /// `μ₁ + (Σ₁⁻¹ + Σ₂⁻¹)⁻¹ · Σ₂⁻¹ · (μ₂ - μ₁)`, with the difference in metres.
     fn fuse_positions(
         pos1: &[f64; 3],
         cov1: &GaussianCovariance,
         pos2: &[f64; 3],
         cov2: &GaussianCovariance,
     ) -> [f64; 3] {
-        match (cov1.inverse(), cov2.inverse()) {
+        let delta = offset_m(*pos1, *pos2);
+        let midpoint = delta.map(|d| d / 2.0);
+        let times = |m: &[[f32; 3]; 3], v: [f64; 3]| -> [f64; 3] {
+            [0, 1, 2].map(|r| (0..3).map(|c| m[r][c] as f64 * v[c]).sum())
+        };
+        let step = match (cov1.inverse(), cov2.inverse()) {
             (Some(inv1), Some(inv2)) => {
-                let m1 = inv1.matrix;
-                let m2 = inv2.matrix;
-
-                // Compute (Σ₁⁻¹ + Σ₂⁻¹)
-                let sum_inv = [
-                    [m1[0][0] + m2[0][0], m1[0][1] + m2[0][1], m1[0][2] + m2[0][2]],
-                    [m1[1][0] + m2[1][0], m1[1][1] + m2[1][1], m1[1][2] + m2[1][2]],
-                    [m1[2][0] + m2[2][0], m1[2][1] + m2[2][1], m1[2][2] + m2[2][2]],
-                ];
-
-                // Compute Σ₁⁻¹·μ₁ + Σ₂⁻¹·μ₂
-                let p1_f = [pos1[0] as f32, pos1[1] as f32, pos1[2] as f32];
-                let p2_f = [pos2[0] as f32, pos2[1] as f32, pos2[2] as f32];
-
-                let term1 = [
-                    m1[0][0] * p1_f[0] + m1[0][1] * p1_f[1] + m1[0][2] * p1_f[2],
-                    m1[1][0] * p1_f[0] + m1[1][1] * p1_f[1] + m1[1][2] * p1_f[2],
-                    m1[2][0] * p1_f[0] + m1[2][1] * p1_f[1] + m1[2][2] * p1_f[2],
-                ];
-
-                let term2 = [
-                    m2[0][0] * p2_f[0] + m2[0][1] * p2_f[1] + m2[0][2] * p2_f[2],
-                    m2[1][0] * p2_f[0] + m2[1][1] * p2_f[1] + m2[1][2] * p2_f[2],
-                    m2[2][0] * p2_f[0] + m2[2][1] * p2_f[1] + m2[2][2] * p2_f[2],
-                ];
-
-                let numerator = [term1[0] + term2[0], term1[1] + term2[1], term1[2] + term2[2]];
-
-                // (Σ₁⁻¹ + Σ₂⁻¹)⁻¹ · numerator
-                let sum_cov = GaussianCovariance { matrix: sum_inv };
-                match sum_cov.inverse() {
-                    Some(result_cov) => {
-                        let m = result_cov.matrix;
-                        let x = m[0][0] * numerator[0] + m[0][1] * numerator[1] + m[0][2] * numerator[2];
-                        let y = m[1][0] * numerator[0] + m[1][1] * numerator[1] + m[1][2] * numerator[2];
-                        let z = m[2][0] * numerator[0] + m[2][1] * numerator[1] + m[2][2] * numerator[2];
-                        [x as f64, y as f64, z as f64]
-                    }
-                    None => [(pos1[0] + pos2[0]) / 2.0, (pos1[1] + pos2[1]) / 2.0, (pos1[2] + pos2[2]) / 2.0],
+                let sum = [0, 1, 2].map(|r| [0, 1, 2].map(|c| inv1.matrix[r][c] + inv2.matrix[r][c]));
+                match (GaussianCovariance { matrix: sum }).inverse() {
+                    Some(cov) => times(&cov.matrix, times(&inv2.matrix, delta)),
+                    None => midpoint,
                 }
             }
-            _ => {
-                // Fallback to simple average if inversion fails
-                [(pos1[0] + pos2[0]) / 2.0, (pos1[1] + pos2[1]) / 2.0, (pos1[2] + pos2[2]) / 2.0]
-            }
-        }
+            _ => midpoint,
+        };
+        moved_by_m(*pos1, step)
     }
 }
 

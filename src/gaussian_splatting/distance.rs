@@ -1,4 +1,4 @@
-use crate::gaussian_splatting::core::TerrainType;
+use crate::gaussian_splatting::core::{TerrainType, SplatKind};
 use crate::gaussian_splatting::store::GaussianSplatStore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -87,6 +87,7 @@ impl TraversabilityDistanceEngine {
         let samples = ((distance_m / 1.0) as usize).clamp(2, 100);
         let mut terrain_cost = 0.0;
         let mut uncertainty_cost = 0.0;
+        let mut passages = HashMap::new();
 
         for i in 0..=samples {
             let t = (i as f64) / (samples as f64);
@@ -105,6 +106,12 @@ impl TraversabilityDistanceEngine {
                 terrain_cost += (1.0 - avg_traversability).clamp(0.0, 1.0);
             }
 
+            for splat in &nearby {
+                if splat.splat_kind == SplatKind::Passage {
+                    passages.insert(splat.id, 1.0 - splat.traversability);
+                }
+            }
+
             // Uncertainty penalty
             let uncertainty = store.uncertainty_at(sample_pos);
             uncertainty_cost += uncertainty * self.uncertainty_penalty;
@@ -113,8 +120,8 @@ impl TraversabilityDistanceEngine {
         terrain_cost /= (samples + 1) as f32;
         uncertainty_cost /= (samples + 1) as f32;
 
-        // Passage cost: simplified to 0 for now (would involve PassageSplat lookups)
-        let passage_cost = 0.0;
+        // Each passage (door, gate, ...) along the way costs how hard it is to get through
+        let passage_cost: f32 = passages.values().sum();
 
         let total = distance_cost + terrain_cost + elevation_cost + passage_cost + uncertainty_cost;
 
@@ -178,5 +185,24 @@ mod tests {
             [0.0, 0.0, 0.0],
         );
         assert!(d < 1.0);  // Same location
+    }
+
+    #[test]
+    fn test_a_closed_door_on_the_way_costs_more() {
+        use crate::gaussian_splatting::core::TerrainGaussian;
+        let (from, to) = ([40.0, -74.0, 0.0], [40.0005, -74.0, 0.0]);
+        let cost = |traversability| {
+            let mut store = GaussianSplatStore::new();
+            let mut door = TerrainGaussian::from_point_observation(
+                [40.00025, -74.0, 0.0],
+                "bot",
+                traversability,
+            );
+            door.splat_kind = SplatKind::Passage;
+            store.insert(door);
+            TraversabilityDistanceEngine::new().path_cost(from, to, &store).passage_cost
+        };
+        assert!((cost(0.1) - 0.9).abs() < 1e-6);
+        assert!((cost(1.0)).abs() < 1e-6);
     }
 }
