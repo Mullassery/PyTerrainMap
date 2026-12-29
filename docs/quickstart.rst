@@ -213,6 +213,7 @@ Common Patterns
    yesterday = now - 86400
 
    changes = detect_changes(
+       terrain_map,  # the TerrainMap holding your observations
        north=40.8, south=40.7, east=-73.9, west=-74.0,
        time_start_seconds=yesterday,
        time_end_seconds=now,

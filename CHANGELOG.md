@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-30
+
+The first version on PyPI since 1.11.0, so it also brings everything listed under 1.12.0. There is
+no 2.0.0 on PyPI: that number was tagged in August 2026 and never published.
+
+### Before you upgrade from 1.11.0
+- **`query_by_sensor` and `detect_changes` take the `TerrainMap` as their first argument.** Calls
+  written for 1.11.0 fail until you add it: `query_by_sensor(terrain, "lidar", ...)`.
+- `assess_mobility` and `is_accessible` raise `ValueError` for a robot type they do not know.
+- The spatial exporter refuses Shapefile and 3D Tiles.
+- Gaussian distances are in metres. Maps built from positions in degrees may have merged
+  observations that were far apart; build them again.
+
 ### Added
 - `observations_from_dataset` and `observations_from_tracks` put PyRoboFrames datasets and
   PyRoboVision tracks on the map. `export_regions` writes confidence, age and conflicts per H3
@@ -36,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PostgreSQL lookup by id.
 
 ## [1.12.0] - 2026-12-07
+
+Never published to PyPI; 2.1.0 includes it.
 
 ### Added (robotics ecosystem)
 - Provenance on Python observations (`origin`, `schema_version`, temporal metadata, `trust_score`), persisted to PostgreSQL; `add_provenance_v1()` attaches an ecosystem provenance-v1 block.
